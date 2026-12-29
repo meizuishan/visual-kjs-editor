@@ -39,3 +39,5 @@ type="optional"
 versionRange="[6.0.10,6.1)"
 ordering="AFTER"
 side="BOTH"
+[[mixins]]
+config = "kubejs_editor.mixins.json"

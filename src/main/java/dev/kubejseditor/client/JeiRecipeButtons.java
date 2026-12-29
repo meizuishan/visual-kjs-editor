@@ -67,7 +67,15 @@ public final class JeiRecipeButtons {
             if(call.getDeclaringClass()==Object.class)return objectMethod(proxy,call,args);
             return switch(call.getName()){
                 case "initState"->{var type=call.getParameterTypes()[0];type.getMethod("setIcon",IDrawable.class).invoke(args[0],icon);type.getMethod("setVisible",boolean.class).invoke(args[0],true);type.getMethod("setActive",boolean.class).invoke(args[0],true);yield null;}
-                case "getTooltips"->{var tooltip=(ITooltipBuilder)args[0];tooltip.add(Component.literal(source.id()==null?"查看配方适配信息":"使用 KubeJS Editor 编辑此配方"));tooltip.add(Component.literal(source.id()==null?Objects.toString(source.reason(),""):source.id().toString()));yield null;}
+            case "getTooltips"->{
+                var tooltip=(ITooltipBuilder)args[0];
+                if(source.id()==null)tooltip.add(Component.literal("查看说明（此条目不可直接修改）"));
+                else {
+                    tooltip.add(Component.literal("编辑此配方"));
+                    tooltip.add(Component.literal("点击打开可视化编辑器"));
+                }
+                yield null;
+            }
                 case "onPress"->{if(!((IJeiUserInput)args[0]).isSimulate())open(layout);yield true;}
                 default->{if(call.isDefault())yield InvocationHandler.invokeDefault(proxy,call,args);throw new UnsupportedOperationException("Unknown JEI button controller API: "+call);}
             };
@@ -90,7 +98,7 @@ public final class JeiRecipeButtons {
     }
     @SubscribeEvent public static void after(ScreenEvent.Render.Post event){
         if(frame!=event.getScreen()||!recipesScreen(frame))return;
-        var g=event.getGuiGraphics();for(var e:entries){var r=e.area;boolean hover=r.contains(event.getMouseX(),event.getMouseY());g.fill(r.getX()-1,r.getY()-1,r.getX()+r.getWidth()+1,r.getY()+r.getHeight()+1,hover?0xFFF0DB8C:0xFFAAAAAA);g.pose().pushPose();g.pose().translate(r.getX(),r.getY(),200);g.pose().scale(r.getWidth()/10f,r.getHeight()/10f,1);icon.draw(g,0,0);g.pose().popPose();if(hover)g.renderTooltip(Minecraft.getInstance().font,Component.literal("使用 KubeJS Editor 打开此配方"),event.getMouseX(),event.getMouseY());}
+        var g=event.getGuiGraphics();for(var e:entries){var r=e.area;boolean hover=r.contains(event.getMouseX(),event.getMouseY());g.fill(r.getX()-1,r.getY()-1,r.getX()+r.getWidth()+1,r.getY()+r.getHeight()+1,hover?0xFFF0DB8C:0xFFAAAAAA);g.pose().pushPose();g.pose().translate(r.getX(),r.getY(),200);g.pose().scale(r.getWidth()/10f,r.getHeight()/10f,1);icon.draw(g,0,0);g.pose().popPose();if(hover)g.renderTooltip(Minecraft.getInstance().font,Component.literal("打开配方或查看说明"),event.getMouseX(),event.getMouseY());}
     }
     @SubscribeEvent public static void click(ScreenEvent.MouseButtonPressed.Pre event){
         if(event.getButton()!=0||frame!=event.getScreen()||!recipesScreen(frame)||frame.width!=frameWidth||frame.height!=frameHeight)return;
@@ -102,6 +110,6 @@ public final class JeiRecipeButtons {
     }
     private static void open(IRecipeLayoutDrawable<?> layout){var mc=Minecraft.getInstance();var previous=mc.screen;mc.tell(()->show(previous,layout));}
     private static void show(Screen previous,IRecipeLayoutDrawable<?> layout){try{JeiDisplayScreen.open(previous,layout);}catch(Exception error){failed(previous,layout.getRecipeCategory(),error);}}
-    private static void failed(Screen previous,IRecipeCategory<?> category,Exception error){var mc=Minecraft.getInstance();CompatDiagnostics.failure("open",category.getRecipeType().getUid().toString(),error);mc.setScreen(new TextScreen(previous,"打开配方失败",error+"\n草稿已保留，可在更多中查看最近诊断"));if(mc.player!=null)mc.player.sendSystemMessage(Component.literal("无法打开配方："+error.getMessage()));}
+    private static void failed(Screen previous,IRecipeCategory<?> category,Exception error){var mc=Minecraft.getInstance();CompatDiagnostics.failure("open",category.getRecipeType().getUid().toString(),error);mc.setScreen(new TextScreen(previous,"打开配方失败","草稿已保留，请刷新配方列表后重试。"));}
     private JeiRecipeButtons(){}
 }

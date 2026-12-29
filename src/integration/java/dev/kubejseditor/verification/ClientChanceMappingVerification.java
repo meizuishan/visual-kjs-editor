@@ -29,13 +29,16 @@ public final class ClientChanceMappingVerification {
         report.addProperty("recipe",loaded.id());report.addProperty("indexError",loaded.error());report.add("source",loaded.data().deepCopy());
         CompatibilityScreenOpen.open(new WorkspaceScreen(),loaded.id());var screen=(CompatibilityScreen)mc.screen;
         var presentation=(RecipePresentation)field(screen,"presentation");report.add("automaticDefinition",ProjectStore.JSON.toJsonTree(presentation.definition));
-        click("字段映射");var mapping=mc.screen;
-        var definition=(CompatDefinition)field(mapping,"definition");String path="";for(int i=0;i<screen.draft.data.getAsJsonArray("result").size();i++){String candidate="/result/"+i+"/chance";var v=CompatJson.get(screen.draft.data,candidate);if(v.isJsonPrimitive()&&v.getAsDouble()==0.5){path=candidate;break;}}
+        screen.openNumbers();var numbers=mc.screen;
+        var definition=presentation.definition;String path="";for(int i=0;i<screen.draft.data.getAsJsonArray("result").size();i++){String candidate="/result/"+i+"/chance";var v=CompatJson.get(screen.draft.data,candidate);if(v.isJsonPrimitive()&&v.getAsDouble()==0.5){path=candidate;break;}}
         if(path.isEmpty())throw new AssertionError("No existing chance 0.5");
-        var f=new CompatDefinition.Field(path,path,CompatDefinition.Kind.JSON,CompatDefinition.Role.PARAMETER);
-        var roles=mapping.getClass().getDeclaredMethod("basicRoles",CompatDefinition.Field.class,JsonElement.class);roles.setAccessible(true);roles.invoke(mapping,f,CompatJson.get(screen.draft.data,path));click("数值修改");
-        click("确认并保存映射");boolean confirmed=mc.screen==screen;report.addProperty("confirmed",confirmed);report.add("confirmedDefinition",ProjectStore.JSON.toJsonTree(definition));
-        if(!confirmed){report.addProperty("confirmationStatus",String.valueOf(field(mapping,"status")));return;}
+        String target=path;
+        var fields=(java.util.List<?>)field(numbers,"fields");
+        if(fields.stream().noneMatch(f->((dev.kubejseditor.recipe.compat.NumericParameters.Field)f).path().equals(target)))
+            throw new AssertionError("No editable chance");
+        numbers.onClose();
+        report.addProperty("confirmed",mc.screen==screen);
+        report.add("confirmedDefinition",ProjectStore.JSON.toJsonTree(definition));
         EditorRuntime.validateRecipe(screen.draft.data,Set.of());report.addProperty("nativeRoundTrip",true);
         report.addProperty("mappingFileExists",Files.exists(mc.gameDirectory.toPath().resolve("kubejs/config/kubejs_editor/recipe-mappings.json")));
     }

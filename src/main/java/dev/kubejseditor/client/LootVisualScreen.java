@@ -27,7 +27,7 @@ public abstract class LootVisualScreen extends Screen {
             ? itemTargets(stack.copy()) : List.of();
     }
     protected final void action(Operation operation) {
-        try { operation.run(); } catch (Exception error) { status = "错误：" + error.getMessage(); }
+        try { operation.run(); } catch (Exception error) { status = "请检查材料、数量和概率是否有效"; }
     }
     protected final Button button(String text, int x, int y, int w, Operation operation) {
         return addRenderableWidget(Button.builder(Component.literal(text), b -> action(operation))

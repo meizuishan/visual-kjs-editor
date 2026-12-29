@@ -19,9 +19,18 @@ public final class RegistryDataSources {
     public static String failure(){return lastFailure;}
     public static void clear(){observed.clear();declaredCodecs=null;}
     public static Set<String> knownIds(){return Set.copyOf(observed.keySet());}
-    private static RegistryAccess access(){var mc=Minecraft.getInstance();return mc.hasSingleplayerServer()?mc.getSingleplayerServer().reloadableRegistries().get():mc.level.registryAccess();}
+    public static RegistryAccess access(){
+        var server=net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer();
+        return server!=null?server.reloadableRegistries().get():Minecraft.getInstance().level.registryAccess();
+    }
     public static net.minecraft.world.level.storage.loot.LootDataType<?> reloadableType(String name){return net.minecraft.world.level.storage.loot.LootDataType.values().filter(t->t.registryKey().location().toString().equals(name)).findFirst().orElse(null);}
-    public static boolean requiresRestartPath(String path){if(!path.startsWith(RegistryEntryTarget.DATA))return false;String relative=path.substring(RegistryEntryTarget.DATA.length());int slash=relative.indexOf('/');if(slash<0)return true;String directory=relative.substring(slash+1);return net.minecraft.world.level.storage.loot.LootDataType.values().noneMatch(t->directory.startsWith(t.registryKey().location().getPath()+"/"));}
+    public static boolean requiresRestartPath(String path){if(!path.startsWith(RegistryEntryTarget.DATA))return false;String relative=path.substring(RegistryEntryTarget.DATA.length());int slash=relative.indexOf('/');if(slash<0)return true;
+        String directory=relative.substring(slash+1);
+        if(directory.startsWith("data_maps/"))return false;
+        for(var project:List.of(EditorRuntime.project(),EditorRuntime.state().applied))
+            for(var draft:project.recipes.values())if(draft.registryTarget!=null&&draft.registryTarget.path().equals(path))return !draft.registryTarget.reloadable();
+        return net.neoforged.neoforge.registries.DataPackRegistriesHooks.getDataPackRegistriesWithDimensions()
+            .anyMatch(d->directory.startsWith(new RegistryEntryTarget(d.key().location().toString(),"editor:test").directory()+"/"));}
     @SuppressWarnings({"rawtypes","unchecked"}) private static Registry registry(RegistryAccess access,String name){return access.registryOrThrow(ResourceKey.createRegistryKey(ResourceLocation.parse(name)));}
     /** Explicit extension for registries whose public codec is not named DIRECT_CODEC. */
     public static void registerCodec(String registry,String publicClass,String publicField){var target=new RegistryEntryTarget(registry,"kubejs_editor:codec");target.codecClass=publicClass;target.codecField=publicField;codecHints.put(registry,target);}
@@ -37,6 +46,7 @@ public final class RegistryDataSources {
         codec(target);
     }
     @SuppressWarnings("unchecked") public static Codec<Object> codec(RegistryEntryTarget target)throws ReflectiveOperationException{
+        if(target.dataMap!=null)return DataMapSources.codec(target);
         if("reloadable".equals(target.codecSource)){var type=reloadableType(target.registry);if(type==null)throw new IllegalArgumentException("可重载数据编码器不可用："+target.registry);return (Codec<Object>)type.codec();}
         if("datapack".equals(target.codecSource)){var declared=declaredCodec(target.registry);if(declared==null)throw new IllegalArgumentException("注册表未公开数据编码器："+target.registry);return declared;}
         if(target.codecClass==null)throw new IllegalArgumentException("注册表未公开可验证的数据 Codec："+target.registry);
@@ -60,22 +70,43 @@ public final class RegistryDataSources {
     }
     public static Entry read(String id){return read(target(id));}
     @SuppressWarnings({"unchecked","rawtypes"}) public static Entry read(RegistryEntryTarget target){
-        if(target==null)return null;Object value=registry(access(),target.registry).get(ResourceLocation.parse(target.entry));if(value==null)return null;
+        if(target==null)return null;
+        if(target.extended()){
+            var result=switch(target.codecSource){
+                case "datamap" -> DataMapSources.read(target);
+                case "datapack_file" -> DatapackFileSources.read(target);
+                default -> BrewingRecipeSources.read(target);
+            };
+            if(result!=null)observed.put(target.id(),result.target());
+            return result;
+        }
+        Object value=registry(access(),target.registry).get(ResourceLocation.parse(target.entry));if(value==null)return null;
         try{identifyCodec(target,value);var ops=access().createSerializationContext(JsonOps.INSTANCE);var encoded=codec(target).encodeStart(ops,value).getOrThrow();JsonElement raw=encoded.deepCopy();
             var server=Minecraft.getInstance().getSingleplayerServer();if(server!=null){var file=ResourceLocation.fromNamespaceAndPath(ResourceLocation.parse(target.entry).getNamespace(),target.directory()+"/"+ResourceLocation.parse(target.entry).getPath()+".json");var resource=server.getResourceManager().getResource(file);if(resource.isPresent())try(var reader=resource.get().openAsReader()){raw=JsonParser.parseReader(reader);}}
             Object decoded=codec(target).parse(ops,raw.isJsonObject()?LoadConditions.body(raw.getAsJsonObject()):raw).getOrThrow();if(!dev.kubejseditor.recipe.compat.CompatJson.equal(codec(target).encodeStart(ops,decoded).getOrThrow(),encoded)){if(target.reloadable())raw=encoded;else throw new IllegalArgumentException("原始资源与已加载注册表内容不一致："+target.entry);}
             var document=target.document(raw);observed.put(target.id(),target);return new Entry(target,document,value);
         }catch(ReflectiveOperationException|IOException error){throw new IllegalArgumentException("无法读取原生注册表："+target.registry+" / "+target.entry,error);}
     }
-    public static Object decode(RegistryEntryTarget target,JsonObject data){try{return codec(target).parse(access().createSerializationContext(JsonOps.INSTANCE),target.nativeBody(data)).getOrThrow();}catch(ReflectiveOperationException e){throw new IllegalArgumentException("原生 Codec 不可用",e);}}
+    public static Object decode(RegistryEntryTarget target,JsonObject data){
+        if(target.dataDirectory!=null)return target.nativeBody(data);
+        if("brewing".equals(target.codecSource))return BrewingRecipeSources.decode(data);
+        if(target.dataMap!=null)return DataMapSources.decode(target,data);
+        try{return codec(target).parse(access().createSerializationContext(JsonOps.INSTANCE),target.nativeBody(data)).getOrThrow();}catch(ReflectiveOperationException e){throw new IllegalArgumentException("原生 Codec 不可用",e);}}
     public static boolean shouldExist(EditorProject.RecipeDraft draft){
         if(draft.operation.equals("remove"))return false;
         var data=draft.registryTarget.generated(draft);if(!LoadConditions.present(data))return true;
         var ops=new net.neoforged.neoforge.common.conditions.ConditionalOps<>(access().createSerializationContext(JsonOps.INSTANCE),net.neoforged.neoforge.common.conditions.ICondition.IContext.TAGS_INVALID);
         return net.neoforged.neoforge.common.conditions.ICondition.conditionsMatched(ops,data);
     }
-    public static void validate(EditorProject.RecipeDraft draft){draft.registryTarget.check();if(!draft.id.equals(draft.registryTarget.id()))throw new IllegalArgumentException("注册表目标与 ID 不一致");if(draft.operation.equals("add")&&!EditorRuntime.state().applied.recipes.containsKey(draft.id)&&registry(access(),draft.registryTarget.registry).containsKey(ResourceLocation.parse(draft.registryTarget.entry)))throw new IllegalArgumentException("注册表条目 ID 已被占用："+draft.registryTarget.entry);if(shouldExist(draft))decode(draft.registryTarget,draft.data);}
+    public static void validate(EditorProject.RecipeDraft draft){draft.registryTarget.check();if(!draft.id.equals(draft.registryTarget.id()))throw new IllegalArgumentException("注册表目标与 ID 不一致");
+        if(draft.registryTarget.dataMap!=null){DataMapSources.validate(draft);return;}
+        if(draft.registryTarget.dataDirectory!=null){DatapackFileSources.validate(draft);return;}
+        if("brewing".equals(draft.registryTarget.codecSource)){BrewingRecipeSources.validate(draft);return;}
+        if(draft.operation.equals("add")&&!EditorRuntime.state().applied.recipes.containsKey(draft.id)&&registry(access(),draft.registryTarget.registry).containsKey(ResourceLocation.parse(draft.registryTarget.entry)))throw new IllegalArgumentException("注册表条目 ID 已被占用："+draft.registryTarget.entry);if(shouldExist(draft))decode(draft.registryTarget,draft.data);}
     public static void verify(EditorProject.RecipeDraft draft,boolean exists)throws IOException{
+        if(draft.registryTarget.dataMap!=null){DataMapSources.verify(draft,exists);return;}
+        if(draft.registryTarget.dataDirectory!=null){DatapackFileSources.verify(draft,exists);return;}
+        if("brewing".equals(draft.registryTarget.codecSource)){BrewingRecipeSources.verify(draft,exists);return;}
         try{Object actual=registry(access(),draft.registryTarget.registry).get(ResourceLocation.parse(draft.registryTarget.entry));if(!exists){if(actual!=null){var type=reloadableType(draft.registryTarget.registry);if(type==null||type.defaultValue()==null||!codec(draft.registryTarget).encodeStart(access().createSerializationContext(JsonOps.INSTANCE),actual).getOrThrow().equals(codec(draft.registryTarget).encodeStart(access().createSerializationContext(JsonOps.INSTANCE),type.defaultValue()).getOrThrow()))throw new IOException("注册表条目未按预期禁用："+draft.registryTarget.entry);}return;}if(actual==null)throw new IOException("注册表条目未加载："+draft.registryTarget.entry);
             var ops=access().createSerializationContext(JsonOps.INSTANCE);var codec=codec(draft.registryTarget);if(!codec.encodeStart(ops,decode(draft.registryTarget,draft.data)).getOrThrow().equals(codec.encodeStart(ops,actual).getOrThrow()))throw new IOException("注册表实际内容与预期不一致："+draft.registryTarget.entry);
         }catch(ReflectiveOperationException|RuntimeException e){throw new IOException("注册表生效核对失败："+draft.id+" · "+e.getMessage(),e);}

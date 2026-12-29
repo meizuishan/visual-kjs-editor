@@ -38,7 +38,13 @@ public final class CompatibilityRecipes {
     /** Historical profiles are candidates; new compatibility uses public data rather than new names. */
     public static CompatDefinition knownDefinition(String type,JsonObject data,Object recipe){
         CompatDefinition d=null;
-        if(recipe!=null&&recipe.getClass().getName().equals("aztech.modern_industrialization.machines.recipe.MachineRecipe"))d=CompatDefinitions.machine(type);
+        if(type.equals("minecraft:brewing")){
+            d=new CompatDefinition(type,"brewing");
+            d.add("/input","药水输入",CompatDefinition.Kind.ITEM,CompatDefinition.Role.INPUT).quantity="count";
+            d.add("/ingredient","酿造材料",CompatDefinition.Kind.ITEM,CompatDefinition.Role.INPUT).required=true;
+            d.add("/output","药水输出",CompatDefinition.Kind.ITEM,CompatDefinition.Role.OUTPUT).quantity="count";
+        }
+        else if(recipe!=null&&recipe.getClass().getName().equals("aztech.modern_industrialization.machines.recipe.MachineRecipe"))d=CompatDefinitions.machine(type);
         else if(CompatDefinitions.isRitual(type)){d=CompatDefinitions.ritual(data);d.type=type;}
         else if(type.equals("ars_nouveau:enchanting_apparatus"))d=CompatDefinitions.apparatus(type);
         if(d==null&&recipe!=null&&recipe.getClass().getName().equals("com.jdte.common.recipes.InfusionRecipe"))d=CompatDefinitions.jdteInfusion(type);

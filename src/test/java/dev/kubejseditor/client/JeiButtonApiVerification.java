@@ -10,6 +10,25 @@ public final class JeiButtonApiVerification {
     private static int checks;
     private static void check(boolean condition,String message){if(!condition)throw new AssertionError(message);checks++;}
     public static void main(String[] args)throws Exception{
+        var time=new dev.kubejseditor.recipe.compat.CompatDefinition.Field("/processing_time","processing_time",
+            dev.kubejseditor.recipe.compat.CompatDefinition.Kind.NUMBER,dev.kubejseditor.recipe.compat.CompatDefinition.Role.PARAMETER);
+        check(CompatLabels.nameForPath("/ingredients/0/count").equals("输入材料 1 · 数量"),"Localized nested quantity");
+        check(CompatLabels.describeValue(new com.google.gson.JsonPrimitive(200),time).equals("200 tick（10 秒）"),"Tick conversion");
+        check(CompatLabels.describeValue(new com.google.gson.JsonPrimitive(false),time).equals("关闭"),"Boolean label");
+        check(CompatLabels.describeSlot(com.google.gson.JsonParser.parseString("{\"tag\":\"c:ingots/iron\"}"),false).equals("标签 #c:ingots/iron"),"Tag label");
+        check(CompatLabels.describeSlot(com.google.gson.JsonParser.parseString("{\"private\":{\"input\":1}}"),false).equals("特殊材料"),"Never expose unknown data");
+        check(CompatLabels.cleanName("kubejs_editor_data:abcdef0123456789").equals("模组配方"),"Hide virtual IDs");
+        for(String path:List.of("jei/iron_as_other","generated/iron_using_x","machine_generated/smelting/iron_via_x","compat/demo/iron_exported_x","/stonecutting/iron/jei_copy"))
+            check(DerivedRecipeSources.normalizePaths(path).contains("iron"),"Derived path "+path);
+        var parse=Class.forName("net.minecraft.resources.ResourceLocation").getMethod("parse",String.class);
+        var id=parse.invoke(null,"demo:private");
+        class Display {
+            private final Object recipeId,icon;
+            Display(Object value,Object texture){recipeId=value;icon=texture;}
+        }
+        var display=new Display(id,parse.invoke(null,"demo:icon"));
+        var ids=dev.kubejseditor.recipe.compat.PublicObjectGraph.extractIds(display);
+        check(ids.size()==1&&ids.getFirst().id().equals("demo:private")&&display.recipeId==id,"Private resource ID extracted without touching icon or changing source");
         var buttons=Class.forName("dev.kubejseditor.client.JeiRecipeButtons");
         var isEditor=buttons.getMethod("isEditorController",Object.class);
         var add=Arrays.stream(IAdvancedRegistration.class.getMethods()).filter(m->m.getName().equals("addRecipeButtonFactory")).findFirst();

@@ -15,12 +15,15 @@ public final class KjsGenerator {
     public record Output(Map<String, byte[]> files, boolean restartRequired, boolean resourcesChanged) {}
     public static String quote(String value) { return ProjectStore.JSON.toJson(value); }
     private static byte[] bytes(String value) { return value.getBytes(StandardCharsets.UTF_8); }
-    public static Output generate(EditorProject project) {
+    public static Output generate(EditorProject project) {return generate(project,false);}
+    static Output generate(EditorProject project,boolean compactPreview) {
         project.validateStructure(); Map<String, byte[]> files = new LinkedHashMap<>();
         StringBuilder recipe = new StringBuilder(HEADER + "// priority: -100\nServerEvents.recipes(event => {\n");
         var normal=project.recipes.values().stream().filter(d->d.registryTarget==null).toList();
-        for(var d:project.recipes.values())if(d.enabled&&d.registryTarget!=null){d.registryTarget.check();files.put(d.registryTarget.path(),bytes(ProjectStore.JSON.toJson(d.registryTarget.generatedValue(d))));}
-        boolean nativeJson=normal.stream().anyMatch(d->d.enabled&&d.forceNative&&!d.operation.equals("remove"));
+        for(var d:project.recipes.values())if(d.enabled&&d.registryTarget!=null){d.registryTarget.check();if(d.registryTarget.dataMap!=null||"brewing".equals(d.registryTarget.codecSource))continue;files.put(d.registryTarget.path(),bytes(ProjectStore.JSON.toJson(d.registryTarget.generatedValue(d))));}
+        dev.kubejseditor.runtime.DataMapSources.emitFiles(project.recipes.values(),files);
+        dev.kubejseditor.runtime.BrewingRecipeSources.emitFiles(project.recipes.values(),files);
+        boolean nativeJson=normal.stream().anyMatch(d->d.enabled&&(d.forceNative||d.operation.equals("replace"))&&!d.operation.equals("remove"));
         if(nativeJson)recipe.append("  const editorNative = Java.loadClass('dev.kubejseditor.runtime.NativeRecipeJson');\n");
         boolean conditional=normal.stream().anyMatch(d->d.enabled&&!d.forceNative&&!d.operation.equals("remove")&&LoadConditions.present(CraftingGrid.generated(d)));
         if(conditional)recipe.append("  const editorConditions = Java.loadClass('net.neoforged.neoforge.common.conditions.ICondition');\n  const editorJson = Java.loadClass('com.google.gson.JsonParser');\n");
@@ -35,8 +38,9 @@ public final class KjsGenerator {
             JsonObject generated=CraftingGrid.generated(d);
             List<String> errors = d.forceNative||LoadConditions.present(generated)?List.of():RecipeAdapters.validateData(generated);
             if (!errors.isEmpty()) throw new IllegalArgumentException(d.id + "：" + String.join("；", errors));
-            if(d.forceNative){recipe.append("  editorNative.add(event,").append(quote(d.id)).append(',').append(quote(ProjectStore.JSON.toJson(LoadConditions.effective(generated,d)))).append(");\n");continue;}
+            if(d.forceNative){recipe.append("  editorNative.add(event,").append(quote(d.id)).append(',').append(quote(ProjectStore.JSON.toJson(LoadConditions.effective(generated,d)))).append("replace".equals(d.operation)?",true":compactPreview?"":",false").append(");\n");continue;}
             if(LoadConditions.present(generated))recipe.append("  if (editorConditions.conditionsMatched(event.ops.json(), editorJson.parseString(").append(quote(ProjectStore.JSON.toJson(generated))).append("))) {\n");
+            if(d.operation.equals("replace"))recipe.append("  if (editorNative.original(event,").append(quote(d.id)).append(")) ");
             recipe.append("  event.custom(").append(ProjectStore.JSON.toJson(generated)).append(").id(").append(quote(d.id)).append(");\n");
             if(LoadConditions.present(generated))recipe.append("  }\n");
         }

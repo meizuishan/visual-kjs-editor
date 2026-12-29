@@ -14,7 +14,7 @@ public final class AppliedDeletionScreen extends Screen {
     private final Set<String> recipes=new LinkedHashSet<>(),items=new LinkedHashSet<>();
     private record Rule(String id,String label,String action,boolean item,boolean eligible){}
     private List<Rule> visible=List.of();
-    private String filter="",status="勾选编辑器修改后统一删除；其他待办保留";
+    private String filter="",status="勾选想还原的修改并确认，新增内容将被移除";
     private int mode,offset,left,work,rows;
     private boolean selectedOnly;
     private boolean refreshParent;
@@ -22,12 +22,16 @@ public final class AppliedDeletionScreen extends Screen {
     public AppliedDeletionScreen(Screen parent){this(parent,null,false);}
     public AppliedDeletionScreen(Screen parent,String selected,boolean item){super(Component.literal("已有修改 · 批量删除"));this.parent=parent;if(selected!=null)(item?items:recipes).add(selected);}
     private Button button(String label,int x,int y,int width,Runnable action){return addRenderableWidget(Button.builder(Component.literal(label),b->action.run()).bounds(x,y,width,20).build());}
-    private String displayId(Rule rule){var draft=EditorRuntime.state().applied.recipes.get(rule.id);return !rule.item&&draft!=null&&draft.registryTarget!=null?draft.registryTarget.entry+" · "+draft.registryTarget.registry:rule.id;}
+    private String displayId(Rule rule){
+        var draft=EditorRuntime.state().applied.recipes.get(rule.id);
+        if(!rule.item&&draft!=null&&draft.registryTarget!=null)return CompatLabels.cleanName(draft.registryTarget.entry);
+        return CompatLabels.cleanName(rule.id);
+    }
     private boolean selected(Rule rule){return (rule.item?items:recipes).contains(rule.id);}
     private void toggle(Rule rule){var selected=rule.item?items:recipes;if(!selected.remove(rule.id))selected.add(rule.id);rebuildWidgets();}
     private List<Rule> rules(){
         var state=EditorRuntime.state();var all=new ArrayList<Rule>();
-        state.applied.recipes.forEach((id,r)->all.add(new Rule(id,RecipeNames.draft(r),r.actionLabel()+(r.registryTarget==null?"":"（注册表／重启）"),false,state.canRevokeRecipe(id))));
+        state.applied.recipes.forEach((id,r)->all.add(new Rule(id,CompatLabels.cleanName(RecipeNames.draft(r)),r.actionLabel()+(r.registryTarget==null?"":"（重启后生效）"),false,state.canRevokeRecipe(id))));
         state.applied.items.forEach((id,i)->all.add(new Rule(id,i.name.isBlank()?id:i.name,i.register?"注册删除（重启）":"属性还原（重启）",true,state.canRevokeItem(id))));
         all.sort(Comparator.comparing(Rule::item).thenComparing(Rule::id));return all;
     }
@@ -48,22 +52,21 @@ public final class AppliedDeletionScreen extends Screen {
         button("确认删除 "+count+" 项",left,height-30,112,this::confirm).active=count>0&&!EditorRuntime.locked()&&EditorRuntime.canApply();
         if(work<350&&EditorRuntime.state().activation!=null)button("回滚本批",left+118,height-30,76,this::rollback).active=!EditorRuntime.busy();
         else button("清空选择",left+118,height-30,76,()->{recipes.clear();items.clear();rebuildWidgets();});
-        if(work>=350){if(EditorRuntime.state().activation!=null)button("回滚本批",left+200,height-30,76,this::rollback).active=!EditorRuntime.busy();else button("最近耗时",left+200,height-30,76,()->minecraft.setScreen(new TextScreen(this,"最近重载耗时",performance())));}
+        if(work>=350&&EditorRuntime.state().activation!=null)button("还原本批",left+200,height-30,76,this::rollback).active=!EditorRuntime.busy();
         button("返回",left+work-58,height-30,58,this::onClose);
     }
     private void confirm(){
         var selectedRecipes=Set.copyOf(recipes);var selectedItems=Set.copyOf(items);
-        boolean registryRestart=selectedRecipes.stream().anyMatch(id->EditorRuntime.state().applied.recipes.get(id).registryTarget!=null);boolean unregister=selectedItems.stream().anyMatch(id->EditorRuntime.state().applied.items.get(id).register);String text="删除 "+selectedRecipes.size()+" 条配方修改、"+selectedItems.size()+" 条物品规则。\n新增配方会移除；替换及禁用恢复原来源。\n"+(selectedItems.isEmpty()?(registryRestart?"包含原生注册表条目，统一重启后生效。":"所有选中配方统一重载一次。"):"物品规则与配方统一保存，重启后生效。"+(unregister?"对应注册物品、方块可能消失。":"")+"选中物品的同 ID 待办一并移除。")+"\n其他待办与手写脚本保留，可整批回滚。";
-        minecraft.setScreen(new ConfirmScreen(yes->{minecraft.setScreen(this);if(!yes)return;refreshParent=true;try{status="正在统一提交…";EditorRuntime.revokeChanges(selectedRecipes,selectedItems,result->{status=result.message();if(parent instanceof WorkspaceScreen workspace)workspace.batchResult(result);if(result.success()){recipes.removeAll(selectedRecipes);items.removeAll(selectedItems);}rebuildWidgets();});rebuildWidgets();}catch(Exception error){status="删除未完成："+error.getMessage();minecraft.setScreen(new TextScreen(this,"批量删除详情",status));}},Component.literal("确认批量删除修改"),Component.literal(text),Component.literal("确认删除"),Component.literal("取消")));
+        boolean registryRestart=selectedRecipes.stream().anyMatch(id->EditorRuntime.state().applied.recipes.get(id).registryTarget!=null);boolean unregister=selectedItems.stream().anyMatch(id->EditorRuntime.state().applied.items.get(id).register);String text="删除 "+selectedRecipes.size()+" 条配方修改、"+selectedItems.size()+" 条物品规则。\n新增配方会移除；替换及禁用恢复原来源。\n"+(selectedItems.isEmpty()?(registryRestart?"部分修改需要重启游戏后生效。":"所有选中配方统一重载一次。"):"物品规则与配方统一保存，重启后生效。"+(unregister?"对应注册物品、方块可能消失。":"")+"选中物品的同 ID 待办一并移除。")+"\n其他待办与手写脚本保留，可整批回滚。";
+        minecraft.setScreen(new ConfirmScreen(yes->{minecraft.setScreen(this);if(!yes)return;refreshParent=true;try{status="正在统一提交…";EditorRuntime.revokeChanges(selectedRecipes,selectedItems,result->{status=result.success()?"修改已保存":"未能完成，请检查已有修改";if(parent instanceof WorkspaceScreen workspace)workspace.batchResult(result);if(result.success()){recipes.removeAll(selectedRecipes);items.removeAll(selectedItems);}rebuildWidgets();});rebuildWidgets();}catch(Exception error){status="删除未完成，请稍后重试";minecraft.setScreen(new TextScreen(this,"批量删除详情",status));}},Component.literal("确认批量删除修改"),Component.literal(text),Component.literal("确认删除"),Component.literal("取消")));
     }
-    private void rollback(){minecraft.setScreen(new ConfirmScreen(yes->{minecraft.setScreen(this);if(!yes)return;refreshParent=true;try{EditorRuntime.rollback();if(EditorRuntime.requiresRestart()){status="已回滚，统一等待重启";rebuildWidgets();}else EditorRuntime.reloadResult(false,result->{status=result.message();rebuildWidgets();});}catch(Exception error){status="回滚失败："+error.getMessage();rebuildWidgets();}},Component.literal("回滚本批修改"),Component.literal("恢复本批事务前的文件及待办。"),Component.literal("确认回滚"),Component.literal("取消")));}
-    public static String performance(){try{return java.nio.file.Files.readString(EditorRuntime.root().resolve("kubejs/config/kubejs_editor/last-performance.json"))+"\n\n最近一次 JEI 停用至重新就绪："+WorkspaceJeiPlugin.lastRebuildMs+" ms\n\n单位：毫秒。serverReloadMs 为服务端重载；clientQueueWaitMs 为等待客户端处理（可能包含 JEI 重建）；verificationCommitMs 为生效核对与提交；lastPreparationMs 为最近文件准备。";}catch(Exception e){return "尚无本版本的重载耗时记录。";}}
+    private void rollback(){minecraft.setScreen(new ConfirmScreen(yes->{minecraft.setScreen(this);if(!yes)return;refreshParent=true;try{EditorRuntime.rollback();if(EditorRuntime.requiresRestart()){status="已回滚，统一等待重启";rebuildWidgets();}else EditorRuntime.reloadResult(false,result->{status=result.success()?"修改已保存":"未能完成，请检查已有修改";rebuildWidgets();});}catch(Exception error){status="还原未完成，请稍后重试";rebuildWidgets();}},Component.literal("回滚本批修改"),Component.literal("恢复本批事务前的文件及待办。"),Component.literal("确认回滚"),Component.literal("取消")));}
     @Override public void tick(){super.tick();if(seen!=EditorRuntime.state().activation)rebuildWidgets();}
     @Override public void render(GuiGraphics g,int mouseX,int mouseY,float partial){
         g.fill(0,0,width,height,0xFF0B121A);g.drawString(font,title,left,14,0xFF7DD3FC,false);super.render(g,mouseX,mouseY,partial);
         for(int n=offset;n<Math.min(visible.size(),offset+rows);n++){var r=visible.get(n);int y=86+(n-offset)*34;g.drawString(font,font.plainSubstrByWidth(r.action+" · "+r.label,work-42),left+36,y+5,r.eligible?0xFFCBD5E1:0xFF667080,false);g.drawString(font,font.plainSubstrByWidth(displayId(r),work-42),left+36,y+17,0xFF94A3B8,false);}
         if(visible.isEmpty())g.drawString(font,"没有匹配的编辑器修改",left,92,0xFF94A3B8,false);
-        var lines=font.split(Component.literal(EditorRuntime.activationError.isBlank()?status:EditorRuntime.activationError),work);for(int n=0;n<Math.min(2,lines.size());n++)g.drawString(font,lines.get(n),left,height-79+n*11,0xFFFDE68A,false);
+        var lines=font.split(Component.literal(EditorRuntime.activationError.isBlank()?status:"上次应用未能完成，请还原后重试"),work);for(int n=0;n<Math.min(2,lines.size());n++)g.drawString(font,lines.get(n),left,height-79+n*11,0xFFFDE68A,false);
         g.drawString(font,"已选配方 "+recipes.size()+" / 物品 "+items.size()+" · 筛选结果 "+visible.size(),left,height-48,0xFFCBD5E1,false);
     }
     @Override public boolean mouseScrolled(double x,double y,double dx,double dy){offset=Math.max(0,offset-(int)dy*3);rebuildWidgets();return true;}

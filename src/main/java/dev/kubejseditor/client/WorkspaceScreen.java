@@ -15,7 +15,6 @@ import dev.kubejseditor.runtime.EditorResources;
 import dev.kubejseditor.storage.*;
 import dev.kubejseditor.runtime.EditorScripts;
 import dev.kubejseditor.runtime.ScriptIndex;
-import dev.kubejseditor.script.CodePreview;
 import dev.kubejseditor.module.EditorModules;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -67,9 +66,6 @@ public final class WorkspaceScreen extends Screen {
     private String recipeIdText="",itemIdText="";private String configText="";
     private String appliedRecipeSelection;
     private FileTransaction.Review review;
-    private int reviewIndex;
-    private int reviewMode,codeIndex;
-    private List<CodePreview.Page> codePages=List.of();
     private List<ValidationIssue> issues=List.of();
     private int autosaveTicks;
     private WorkspaceState.Activation activationSeen;
@@ -92,21 +88,21 @@ public final class WorkspaceScreen extends Screen {
     }
     public Rect2i guiBounds(){return new Rect2i(leftPos,topPos,imageWidth,imageHeight);}
     private void refreshRuntime(){loaded=List.of();catalogueLoaded=false;configs=List.of();configsLoaded=false;}
-    private void ensureConfigs(){if(!configsLoaded){try{configs=CreateConfigs.list();}catch(Exception e){status=e.getMessage();}configsLoaded=true;}}
+    private void ensureConfigs(){if(!configsLoaded){try{configs=CreateConfigs.list();}catch(Exception e){status="暂时无法读取机器设置";}configsLoaded=true;}}
     private void ensureCatalogue(){if(!catalogueLoaded){loaded=EditorRuntime.recipes();catalogueLoaded=true;}}
     public void refreshAfterDeletion(){refreshRuntime();review=null;recipe=null;item=null;dirty=false;selectedSlot=null;appliedRecipeSelection=null;tab=4;}
-    public void batchResult(EditorRuntime.ReloadResult result){status=result.message();if(Minecraft.getInstance().screen==this){refreshAfterDeletion();rebuildWidgets();}}
-    private void run(Checked action){try{if(EditorRuntime.busy())throw new IllegalStateException("正在应用，请稍候");action.run();}catch(Exception e){status="错误："+e.getMessage();}}
+    public void batchResult(EditorRuntime.ReloadResult result){status=result.success()?"修改已保存":"未能应用，请检查修改或还原上次应用";if(Minecraft.getInstance().screen==this){refreshAfterDeletion();rebuildWidgets();}}
+    private void run(Checked action){try{if(EditorRuntime.busy())throw new IllegalStateException("正在应用，请稍候");action.run();}catch(Exception e){status="操作未完成，请检查当前选择和输入内容";}}
     @FunctionalInterface private interface Checked{void run()throws Exception;}
     private void changed(){EditorRuntime.requireEditable();if(recipe!=null)recipe.enabled=true;dirty=true;review=null;issues=List.of();autosaveTicks=0;if(status.startsWith("错误："))status="更改已更新，应用前会重新检查";}
     private Button button(String text,int x,int y,int w,Runnable action){return addRenderableWidget(Button.builder(UiText.component(text),b->run(action::run)).bounds(x,y,w,20).build());}
     private void showText(String title,String text){minecraft.setScreen(new TextScreen(this,title,text));}
-    private void switchTab(int value){stage();tab=value;if(value==5){recipe=null;item=null;dirty=false;status="强制兼容 · 选择配方或拖入机器，自动读取可编辑字段";}listOffset=propertyOffset=canvasScroll=canvasScrollX=0;selectedSlot=null;rebuildWidgets();}
+    private void switchTab(int value){stage();tab=value;if(value==5){recipe=null;item=null;dirty=false;status="强制兼容 · 选择配方或拖入机器，点选材料即可修改";}listOffset=propertyOffset=canvasScroll=canvasScrollX=0;selectedSlot=null;rebuildWidgets();}
     @Override protected void init(){
         inventory.resize(width,height);
         activationSeen=EditorRuntime.state().activation;
         imageWidth=Math.max(300,Math.min(width-(height<360||width<724?110:124),1160));imageHeight=height-8;super.init();leftPos=4;topPos=4;
-        compact=(imageWidth<600||height<360)&&tab!=3&&tab!=4;
+        compact=(imageWidth<600||height<360)&&tab!=4;
         listX=leftPos+6;listW=compact?98:imageWidth>760?180:130;propW=compact?112:imageWidth>760?210:156;
         if(panels.left>0)listW=Math.max(90,Math.min((int)(imageWidth*panels.left),imageWidth-180));
         if(panels.right>0)propW=Math.max(110,Math.min((int)(imageWidth*panels.right),imageWidth-listW-60));
@@ -117,7 +113,6 @@ public final class WorkspaceScreen extends Screen {
         String[] tabs={"新增功能","修改现有","机械动力","已有修改","强制兼容"};int[] pages={0,1,2,4,5};int tw=Math.min(100,(imageWidth-12)/tabs.length);
         for(int i=0;i<tabs.length;i++){int n=pages[i];var nav=button((tab==n?"● ":"")+tabs[i],leftPos+6+i*tw,topPos+18,tw-3,()->switchTab(n));if(n==2&&!EditorCompatibility.hasCreate()){nav.active=false;nav.setTooltip(Tooltip.create(UiText.component("未安装机械动力 Create；通用配方和物品编辑仍可使用")));}}
         addRenderableWidget(Button.builder(Component.literal("×"),b->run(this::onClose)).bounds(leftPos+imageWidth-24,topPos,20,16).build());
-        if(tab==3){buildReview();return;}
         if(tab==4){buildExisting();return;}
         // Full validation is performed on explicit preview/apply, not every click, resize or keystroke.
         if(tab==5){int fw=Math.min(86,(imageWidth-20)/3),machineX=listX+(fw+4)*2;button("选择配方",listX,48,fw,this::browseSimpleRecipes);button("使用说明",listX+fw+4,48,fw,()->showText("强制兼容",simpleHelp()));button("拖入机器",machineX,48,fw,()->showText("拖入机器","从 JEI 把机器拖到此按钮，按真实加工分类筛选配方"));ghosts.add(new GhostTarget(new Rect2i(machineX,48,fw,20),false,value->{if(value instanceof ItemStack machine)CompatMachines.choose(this,machine);}));}
@@ -125,7 +120,7 @@ public final class WorkspaceScreen extends Screen {
         else if(tab==1){button("现有配方",listX,48,82,()->browseRecipes(false));button("现有物品",listX+85,48,82,this::browseItems);button("生物掉落",listX+170,48,82,()->LootDataBrowser.entities(this));}
         else {button("+配方",listX,48,80,this::newRecipe);button("+注册物品",listX+83,48,90,()->newItem(true));}
         if(tab==2&&createTab==0){button("+配方",listX+160,48,64,this::newRecipe);button("现有配方",listX+228,48,80,()->browseRecipes(true));}
-        if(tab==2&&createTab==1){ensureConfigs();button("选择参数",canvasX,72,100,this::browseConfigs).active=!configs.isEmpty();}
+        if(tab==2&&createTab==1){ensureConfigs();button("选择参数",listX+160,48,100,this::browseConfigs).active=!configs.isEmpty();}
         quickTools();
         searchBox("搜索操作 / 名称 / ID");
         buildRows();formTop=bodyY;
@@ -138,53 +133,55 @@ public final class WorkspaceScreen extends Screen {
     private int canvasTop(){return bodyY+(recipe!=null&&recipe.data.has("sequence")?34:16);}
     private int canvasLeft(){return recipe!=null&&recipe.data.has("sequence")?canvasX+(canvasW-SequenceLayout.viewportWidth(canvasW-12))/2:canvasX;}
     private int canvasRight(){return recipe!=null&&recipe.data.has("sequence")?canvasLeft()+SequenceLayout.viewportWidth(canvasW-12):canvasX+canvasW;}
-    private void compactOperations(){stage();var choices=new ArrayList<ChoiceScreen.Choice>();for(var row:rows){if(row.operation()==null)continue;var op=row.operation();choices.add(new ChoiceScreen.Choice(op.title()+" · "+row.label(),()->selectOperation(op),row.detail()));choices.add(new ChoiceScreen.Choice("取消本条修改 · "+row.label(),()->cancelOperation(op),op.id()));}minecraft.setScreen(new ChoiceScreen(this,"操作记录",choices));}
+    private void compactOperations(){stage();var choices=new ArrayList<ChoiceScreen.Choice>();for(var row:rows){if(row.operation()==null)continue;var op=row.operation();choices.add(new ChoiceScreen.Choice(op.title()+" · "+row.label(),()->selectOperation(op),row.detail()));choices.add(new ChoiceScreen.Choice("取消本条修改 · "+row.label(),()->cancelOperation(op),CompatLabels.cleanName(op.id())));}minecraft.setScreen(new ChoiceScreen(this,"操作记录",choices));}
     private void searchBox(String hint){
         EditBox search=new EditBox(font,listX,bodyY-20,listW,18,UiText.component("筛选"));search.setValue(filter);search.setHint(Component.literal(font.plainSubstrByWidth(UiText.text(hint),listW-8)));
         search.setResponder(s->{filter=s;listOffset=0;rebuildWidgets();});addRenderableWidget(search);if(!filter.isEmpty()){setFocused(search);search.setCursorPosition(filter.length());}
     }
     private void quickTools(){
-        String[] names={"背包取样","数值参数","字段补丁","代码 / JSON",recipe==null?"模式：替换":RecipeModes.label(recipe)};
-        Runnable[] actions={this::openInventory,()->compatTool(0),()->compatTool(1),this::openCode,()->{if(recipe!=null){stage();RecipeOpening.toggle(this,recipe,d->{selectRecipe(d,false);});}}};
-        int w=(imageWidth-12-16)/5;for(int i=0;i<names.length;i++){var control=button(names[i],listX+i*(w+4),74,w,actions[i]);control.setTooltip(Tooltip.create(Component.literal(ToolDescriptions.at(i))));if(i<5){control.active=recipe!=null&&!readOnly&&!EditorRuntime.locked();if(recipe==null)control.setTooltip(Tooltip.create(Component.literal("先选择或新建配方")));}}
+        String[] names={"背包取样","数值参数",recipe==null?"模式：替换":RecipeModes.label(recipe)};
+        Runnable[] actions={this::openInventory,this::openNumbers,()->{if(recipe!=null){stage();RecipeOpening.toggle(this,recipe,d->{selectRecipe(d,false);});}}};
+        int w=(imageWidth-12-8)/3;for(int i=0;i<names.length;i++){var control=button(names[i],listX+i*(w+4),74,w,actions[i]);control.setTooltip(Tooltip.create(Component.literal(ToolDescriptions.at(i))));control.active=recipe!=null&&!readOnly&&!EditorRuntime.locked();if(recipe==null)control.setTooltip(Tooltip.create(Component.literal("先选择或新建配方")));}
     }
-    private void compatTool(int tool){stage();if(recipe==null)throw new IllegalStateException("先选择配方");CompatibilityScreenOpen.open(this,recipe.id);if(minecraft.screen instanceof CompatibilityScreen editor){if(tool==0)editor.openNumbers();else if(tool==1)editor.openFieldPatches();else editor.openRawJson();}}
+    private void openNumbers(){
+        stage();
+        if(recipe==null)return;
+        CompatibilityScreenOpen.open(this,recipe.id);
+        if(minecraft.screen instanceof CompatibilityScreen editor)editor.openNumbers();
+    }
     private void footer(){
         button("一键应用",listX,height-28,82,this::applyAll).active=!EditorRuntime.locked()&&EditorRuntime.canApply();
-        button("代码 / JSON",listX+86,height-28,96,this::openCode);
+        button("查看代码",listX+86,height-28,96,this::openCode);
         button("更多",listX+186,height-28,52,this::more);
     }
     private void applyAll(){run(()->{
         EditorRuntime.requireEditable();stage();EditorRuntime.saveDraft();
-        try{review=EditorRuntime.review();}catch(IllegalArgumentException invalid){issues=EditorRuntime.validationIssues();status="错误："+invalid.getMessage();review=null;rebuildWidgets();return;}
+        try{review=EditorRuntime.review();}catch(IllegalArgumentException invalid){issues=EditorRuntime.validationIssues();status="请检查待修改的配方和数值后重试";review=null;rebuildWidgets();return;}
         if(review.changes().isEmpty()){status="没有待应用的修改";rebuildWidgets();return;}
         EditorRuntime.apply(review);recipe=null;item=null;dirty=false;selectedSlot=null;
         if(review.restartRequired()){status="已保存，等待重启；请在已有修改中查看";tab=4;existingMode=0;}
-        else {status="正在应用全部操作并重载…";EditorRuntime.reloadResult(review.resourcesChanged(),r->{status=r.message();review=null;refreshRuntime();rebuildWidgets();});}
+        else {status="正在应用全部操作并重载…";EditorRuntime.reloadResult(review.resourcesChanged(),r->{status=(r.success()?"已应用修改":"应用失败，可还原上次应用");review=null;refreshRuntime();rebuildWidgets();});}
         review=null;rebuildWidgets();
     });}
     private void more(){stage();minecraft.setScreen(new ChoiceScreen(this,"更多",List.of(
-        new ChoiceScreen.Choice("脚本管理",this::browseScripts),
-        new ChoiceScreen.Choice("导出原生数据包",()->minecraft.setScreen(new DatapackExportScreen(this))),
-        new ChoiceScreen.Choice("导出",()->run(()->status="已导出："+EditorRuntime.export())),
-        new ChoiceScreen.Choice("整批回滚",()->run(()->{EditorRuntime.rollback();recipe=null;item=null;dirty=false;review=null;status="已恢复文件，正在重载";if(EditorRuntime.requiresRestart())status="回滚已保存，请重启游戏";else EditorRuntime.reloadResult(false,r->{status=r.success()?"已整批回滚并重载，待处理操作保留":r.message();refreshRuntime();rebuildWidgets();});})),
-        new ChoiceScreen.Choice("KJS 日志",()->showText("KubeJS 日志",EditorRuntime.logs())),
-        new ChoiceScreen.Choice("最近耗时",()->showText("最近重载耗时",AppliedDeletionScreen.performance())),
-        new ChoiceScreen.Choice("最近诊断",()->showText("最近诊断",dev.kubejseditor.runtime.EditorDiagnostics.read(EditorRuntime.root()))),
-        new ChoiceScreen.Choice("复制最近诊断",()->{String text=dev.kubejseditor.runtime.EditorDiagnostics.read(EditorRuntime.root());minecraft.keyboardHandler.setClipboard(text);status="已复制最近诊断";rebuildWidgets();}),
-        new ChoiceScreen.Choice("兼容信息",()->showText("兼容信息",EditorCompatibility.report())),
-        new ChoiceScreen.Choice("重载配方模板",()->{stage();RecipeTemplates.load(EditorRuntime.root(),EditorCompatibility::requirement);refreshRuntime();showText("配方模板",RecipeTemplates.DIRECTORY+"\n\n"+String.join("\n",RecipeTemplates.diagnostics())+"\n\n模板只定义表单和校验，不执行代码；添加、替换或取消模板后请检查待办。未适配的原始配方数据仍保留。");}),
-        new ChoiceScreen.Choice("刷新运行数据",()->{EditorRuntime.recipesChanged();refreshRuntime();review=null;})
-        ,new ChoiceScreen.Choice("布局恢复默认",()->{panels.left=panels.right=-1;run(()->panels.save(EditorRuntime.root()));rebuildWidgets();})
+        new ChoiceScreen.Choice("脚本编辑",this::browseScripts),
+        new ChoiceScreen.Choice("还原上次应用",()->run(()->{EditorRuntime.rollback();recipe=null;item=null;dirty=false;review=null;status="已恢复文件，正在重载";if(EditorRuntime.requiresRestart())status="已还原，请重启游戏";else EditorRuntime.reloadResult(false,r->{status=r.success()?"已还原上次应用，待处理操作保留":"还原未完成，请重启游戏后检查";refreshRuntime();rebuildWidgets();});})),
+        new ChoiceScreen.Choice("导出修改文件",()->run(()->status="已导出："+EditorRuntime.export())),
+        new ChoiceScreen.Choice("刷新配方列表",()->{EditorRuntime.recipesChanged();refreshRuntime();review=null;})
+        ,new ChoiceScreen.Choice("恢复默认布局",()->{panels.left=panels.right=-1;run(()->panels.save(EditorRuntime.root()));rebuildWidgets();})
     )));}
-    private static String simpleHelp(){return "强制兼容默认开启。\n\n选择配方或从 JEI 打开来源，自动读取原生 JSON、公开字段与槽位。可直接拖放、修改数值，必要时确认字段映射或编辑原编码。\n\n映射可以清空保存，也可重置为自动识别；材料、概率、组件和未知字段保留。原生数据包注册表条目需要重启，其余配方按实际来源重载。缺少权威写入来源的展示会说明原因。\n\n每次应用保留原生校验、事务备份与加载结果核对。";}
+    private static String simpleHelp(){return "选择配方，或从 JEI 打开想修改的配方。\n点击格子选择材料，也可以从背包或 JEI 拖入。\n调整好数量和时间后点击一键应用，若有提示请重启游戏。";}
     private void browseSimpleRecipes(){stage();ensureCatalogue();var names=labels();var choices=new ArrayList<ChoiceScreen.Choice>();
         for(var value:loaded){var adapter=RecipeAdapters.get(value.type());if(adapter!=null&&!(adapter instanceof SimpleRecipeAdapter)&&!(adapter instanceof dev.kubejseditor.recipe.compat.CompatibilityAdapter))continue;
-            String state=value.capabilityLabel();choices.add(new ChoiceScreen.Choice("["+state+"] "+names.get(value.id())+" · "+value.id(),()->{tab=5;selectLoaded(value);},value.type()+"\n"+(value.error()==null?"已读取原生字段；修改后经过原生校验":value.error())));
-        }choices.addFirst(new ChoiceScreen.Choice("浏览原生数据（注册表／掉落／配置）",()->GenericDataBrowser.open(this,null)));minecraft.setScreen(new ChoiceScreen(this,"强制兼容 · 选择配方",choices));
+            String state=value.data()!=null&&value.error()==null?"可编辑":"只读";
+            choices.add(new ChoiceScreen.Choice("["+state+"] "+CompatLabels.cleanName(names.get(value.id())),()->{
+                if(value.data()==null){status="这条配方暂时无法编辑";return;}
+                tab=5;selectLoaded(value);
+            }));
+        }minecraft.setScreen(new ChoiceScreen(this,"强制兼容 · 选择配方",choices));
     }
     private void browseRecipes(boolean create){stage();ensureCatalogue();List<ChoiceScreen.Choice> choices=new ArrayList<>();var names=labels();
-        for(var r:loaded)if(!create||FanProcessing.createType(r.type()))choices.add(new ChoiceScreen.Choice(names.get(r.id())+" · "+RecipeNames.station(r.type())+" · "+r.id(),()->{tab=create?2:1;createTab=0;selectLoaded(r);},r.type(),VintageProcessing.dynamic(r.type())?"加工机制":"禁用配方",()->run(()->{stage();if(VintageProcessing.dynamic(r.type()))vintageDynamic(r.type());else queueRecipeRemoval(r.id(),r.data());}),()->!EditorRuntime.locked()&&!(project.recipes.containsKey(r.id())&&project.recipes.get(r.id()).operation.equals("remove"))));
+        for(var r:loaded)if(!create||FanProcessing.createType(r.type()))choices.add(new ChoiceScreen.Choice(CompatLabels.cleanName(names.get(r.id()))+" · "+RecipeNames.station(r.type()),()->{tab=create?2:1;createTab=0;selectLoaded(r);},CompatLabels.cleanName(r.id()),VintageProcessing.dynamic(r.type())?"加工机制":"禁用配方",()->run(()->{stage();if(VintageProcessing.dynamic(r.type()))vintageDynamic(r.type());else queueRecipeRemoval(r.id(),r.data());}),()->!EditorRuntime.locked()&&!(project.recipes.containsKey(r.id())&&project.recipes.get(r.id()).operation.equals("remove"))));
         minecraft.setScreen(new ChoiceScreen(this,"选择现有配方",choices));
     }
     private void browseItems(){stage();List<ChoiceScreen.Choice> choices=new ArrayList<>();
@@ -192,8 +189,8 @@ public final class WorkspaceScreen extends Screen {
             choices.add(new ChoiceScreen.Choice(value.getDescription().getString()+" · "+id,()->{tab=1;var pending=project.items.get(id);if(pending!=null){selectItem(pending);return;}var old=EditorRuntime.state().applied.items.get(id);if(old!=null){selectItem(old);return;}ItemDraft d=new ItemDraft();d.id=id;d.register=false;d.name="";d.texture="";selectItem(d);}));}
         minecraft.setScreen(new ChoiceScreen(this,"选择现有物品",choices));
     }
-    private void browseConfigs(){stage();ensureConfigs();List<ChoiceScreen.Choice> choices=new ArrayList<>();for(var c:configs)choices.add(new ChoiceScreen.Choice(ConfigLabels.choice(c),()->{selectedConfig=c;configText=c.text(c.current());recipe=null;item=null;propertyOffset=0;},ConfigLabels.category(c)+"\n"+c.key()));minecraft.setScreen(new ChoiceScreen(this,"选择机械动力参数",choices));}
-    private void browseScripts(){run(()->{List<ChoiceScreen.Choice> choices=new ArrayList<>();for(var s:EditorScripts.list())choices.add(new ChoiceScreen.Choice(s.path()+" · "+s.status(),()->run(()->minecraft.setScreen(new ScriptEditorScreen(this,s.path())))));minecraft.setScreen(new ChoiceScreen(this,"脚本管理",choices));});}
+    private void browseConfigs(){stage();ensureConfigs();List<ChoiceScreen.Choice> choices=new ArrayList<>();for(var c:configs)choices.add(new ChoiceScreen.Choice(ConfigLabels.choice(c),()->{selectedConfig=c;configText=c.text(c.current());recipe=null;item=null;propertyOffset=0;},ConfigLabels.category(c)));minecraft.setScreen(new ChoiceScreen(this,"选择机械动力参数",choices));}
+    private void browseScripts(){run(()->{List<ChoiceScreen.Choice> choices=new ArrayList<>();for(var s:EditorScripts.list())choices.add(new ChoiceScreen.Choice(s.path()+" · "+s.status(),()->run(()->minecraft.setScreen(new ScriptEditorScreen(this,s.path())))));minecraft.setScreen(new ChoiceScreen(this,"脚本编辑",choices));});}
     private Map<String,String> labels(){
         if(labelledRecipes!=loaded){var base=new LinkedHashMap<String,String>();for(var r:loaded)base.put(r.id(),RecipeNames.main(r.data()));loadedNames=base;labelledRecipes=loaded;}
         Map<String,String> names=new LinkedHashMap<>(loadedNames);
@@ -210,8 +207,8 @@ public final class WorkspaceScreen extends Screen {
                 default -> op.id().substring(op.id().lastIndexOf('/')+1);
             };
             String errors=issues.stream().filter(i->i.key().equals(op.key())).map(ValidationIssue::message).collect(java.util.stream.Collectors.joining("\n"));
-            String detail=op.title()+" · "+name+"\n"+op.id()+(errors.isEmpty()?"":"\n"+errors);
-            if(matches(detail,q))next.add(new Row(name,detail,()->{selectOperation(op);issues.stream().filter(i->i.key().equals(op.key())).findFirst().ifPresent(this::focusIssue);},op));
+            String detail=op.title()+" · "+CompatLabels.cleanName(name)+(errors.isEmpty()?"":"\n请检查这条修改的数值和材料");
+            if(matches(detail,q))next.add(new Row(CompatLabels.cleanName(name),detail,()->{selectOperation(op);issues.stream().filter(i->i.key().equals(op.key())).findFirst().ifPresent(this::focusIssue);},op));
         }
         rows=next;listOffset=Math.min(listOffset,Math.max(0,rows.size()-visibleRows()));
         for(int i=listOffset;i<Math.min(rows.size(),listOffset+visibleRows());i++){
@@ -248,11 +245,11 @@ public final class WorkspaceScreen extends Screen {
                 boolean revoking=activation!=null&&activation.revokedRecipes!=null&&activation.revokedRecipes.contains(r.id);
                 String state=revoking?(!EditorRuntime.activationError.isBlank()?"撤销失败，须回滚":"正在撤销"):activation!=null&&activation.submitted.recipes.containsKey(r.id)?(!EditorRuntime.activationError.isBlank()?"加载失败，须回滚":activation.restart?"等待重启":"等待加载验证"):"已生效";
                 String label=r.actionLabel()+" · "+names.getOrDefault(r.id,RecipeNames.draft(r));
-                if(matches(label+" "+r.id,q))list.add(new Row(label,state+" · "+r.actionLabel()+"\n"+r.id+"\n× 加入批量删除：可选择多条，统一提交",()->selectAppliedRecipe(r),new PendingOperation("applied_recipe",r.id,r.actionLabel())));
+                if(matches(label+" "+r.id,q))list.add(new Row(CompatLabels.cleanName(label),state+" · "+r.actionLabel()+"\n× 加入批量删除：可选择多条，统一提交",()->selectAppliedRecipe(r),new PendingOperation("applied_recipe",r.id,r.actionLabel())));
             }
             for(var e:ScriptIndex.recipeSources().entrySet())if(!recipes.containsKey(e.getKey())&&matches(e.getKey()+" "+names.getOrDefault(e.getKey(),"")+" "+e.getValue(),q)){
                 String name=names.getOrDefault(e.getKey(),e.getKey());
-                list.add(new Row("来源脚本 · "+name,e.getKey()+"\n"+e.getValue(),()->{var r=EditorRuntime.recipe(e.getKey());if(r!=null){tab=1;selectLoaded(r);}else showText("KJS 禁用记录",e.getKey()+"\n"+e.getValue()+"\n请从更多 → 脚本管理编辑源规则");}));
+                list.add(new Row("来源脚本 · "+name,e.getKey()+"\n"+e.getValue(),()->{var r=EditorRuntime.recipe(e.getKey());if(r!=null){tab=1;selectLoaded(r);}else showText("KJS 禁用记录",e.getKey()+"\n"+e.getValue()+"\n请从更多 → 脚本编辑源规则");}));
             }
         }else for(var i:items.values()){
             boolean deleting=activation!=null&&activation.deletedItems!=null&&activation.deletedItems.contains(i.id);
@@ -260,13 +257,13 @@ public final class WorkspaceScreen extends Screen {
             String name=i.name.isBlank()?i.id:i.name;
             if(matches(name+" "+i.id,q))list.add(new Row(name,(i.register?"物品注册":"物品修改")+" · "+state+"\n"+i.id,()->{tab=1;selectItem(i);},i.register?new PendingOperation("applied_item",i.id,"物品注册"):null));
         }
-        if(activation!=null&&existingMode==0)for(var c:activation.submitted.configs)list.add(new Row("参数 · "+dev.kubejseditor.config.ConfigNames.words(c.path.getLast()),c.modId+" · 等待重启",()->showText("待重启参数",PendingOperation.configKey(c)+"\n目标值："+c.value)));
+        if(activation!=null&&existingMode==0)for(var c:activation.submitted.configs)list.add(new Row("参数 · "+dev.kubejseditor.config.ConfigNames.words(c.path.getLast()),c.modId+" · 等待重启",()->showText("待重启参数",dev.kubejseditor.config.ConfigNames.words(c.path.getLast())+"\n目标值："+c.value)));
         rows=list;listOffset=Math.min(listOffset,Math.max(0,list.size()-visibleRows()));
         for(int i=listOffset;i<Math.min(rows.size(),listOffset+visibleRows());i++){
             var row=rows.get(i);if(row.operation()!=null&&row.operation().kind().equals("applied_recipe")){
                 String id=row.operation().id();var undo=button("×",listX+listW-20,bodyY+(i-listOffset)*30+3,18,()->revokeAppliedRecipe(id));
                 undo.active=!EditorRuntime.locked()&&EditorRuntime.canApply()&&EditorRuntime.state().canRevokeRecipe(id);
-                undo.setTooltip(Tooltip.create(Component.literal(EditorRuntime.state().canRevokeRecipe(id)?"确认后撤销此条已应用修改并立即重载；其他待办保留":"手写来源请从更多 → 脚本管理编辑")));
+                undo.setTooltip(Tooltip.create(Component.literal(EditorRuntime.state().canRevokeRecipe(id)?"确认后撤销此条已应用修改并立即重载；其他待办保留":"手写来源请从更多 → 脚本编辑")));
             }else if(row.operation()!=null&&row.operation().kind().equals("applied_item")){
                 String id=row.operation().id();var remove=button("×",listX+listW-20,bodyY+(i-listOffset)*30+3,18,()->confirmDeleteItem(id));
                 remove.active=!EditorRuntime.locked()&&EditorRuntime.canApply()&&EditorRuntime.state().canDeleteRegisteredItem(id);
@@ -282,13 +279,18 @@ public final class WorkspaceScreen extends Screen {
     private void queueRecipeRemoval(String id,JsonObject data){
         EditorRuntime.requireEditable();
         boolean exists=EditorRuntime.state().applied.recipes.containsKey(id)||loaded.stream().anyMatch(r->r.id().equals(id));
-        if(exists){RecipeDraft removal=new RecipeDraft(id,data==null?new JsonObject():data);removal.operation="remove";var prior=EditorRuntime.state().applied.recipes.get(id);if(prior!=null&&prior.source!=null)removal.source=prior.source.deepCopy();else if(prior==null&&data!=null)removal.source=data.deepCopy();project.recipes.put(id,removal);}else project.recipes.remove(id);
+        if(exists){RecipeDraft removal=new RecipeDraft(id,data==null?new JsonObject():data);removal.operation="remove";var prior=EditorRuntime.state().applied.recipes.get(id);
+            if(dev.kubejseditor.model.RegistryEntryTarget.isId(id)){
+                removal.registryTarget=dev.kubejseditor.runtime.RegistryDataSources.target(id);
+                removal.origin=prior==null?"existing":prior.origin;
+            }
+            if(prior!=null&&prior.source!=null)removal.source=prior.source.deepCopy();else if(prior==null&&data!=null)removal.source=data.deepCopy();project.recipes.put(id,removal);}else project.recipes.remove(id);
         if(recipe!=null&&recipe.id.equals(id)){recipe=null;selectedSlot=null;dirty=false;readOnly=false;appliedRecipeSelection=null;}
         review=null;status=exists?"已加入禁用待办，应用后不能使用此配方":"已移除未应用草稿";try{EditorRuntime.saveDraft();}catch(Exception e){throw new IllegalStateException(e);}rebuildWidgets();
     }
     private boolean matches(String s,String q){return s.toLowerCase(Locale.ROOT).contains(q);}
     private int visibleRows(){return Math.max(1,(bottom-bodyY-6)/30);}
-    private void selectRecipe(RecipeDraft r,boolean ro){stage();if(r.compatibility!=null){minecraft.setScreen(new CompatibilityScreen(this,r));return;}try{SimpleRecipes.restore(r);}catch(Exception error){ro=true;status=error.getMessage();}appliedRecipeSelection=null;recipe=ProjectStore.JSON.fromJson(ProjectStore.JSON.toJson(r),RecipeDraft.class);if(recipe.data!=null&&RecipeAdapters.get(recipe.data.get("type").getAsString()) instanceof SimpleRecipeAdapter)recipe.simple=true;if(!project.recipes.containsKey(r.id)&&!recipe.operation.equals("remove")&&loaded.stream().anyMatch(v->v.id().equals(r.id)))recipe.operation="replace";if(recipe.origin==null){var prior=EditorRuntime.state().applied.recipes.get(recipe.id);recipe.origin=prior!=null?(prior.origin!=null?prior.origin:prior.operation.equals("add")?"add":"existing"):r.operation.equals("add")?"add":"existing";}recipeIdText=recipe.id;item=null;readOnly=ro||EditorRuntime.locked();dirty=false;selectedSlot=null;propertyOffset=canvasScroll=canvasScrollX=0;rebuildWidgets();}
+    private void selectRecipe(RecipeDraft r,boolean ro){stage();if(r.compatibility!=null){minecraft.setScreen(new CompatibilityScreen(this,r));return;}try{SimpleRecipes.restore(r);}catch(Exception error){ro=true;status="这条配方暂时只能查看";}appliedRecipeSelection=null;recipe=ProjectStore.JSON.fromJson(ProjectStore.JSON.toJson(r),RecipeDraft.class);if(recipe.data!=null&&RecipeAdapters.get(recipe.data.get("type").getAsString()) instanceof SimpleRecipeAdapter)recipe.simple=true;if(!project.recipes.containsKey(r.id)&&!recipe.operation.equals("remove")&&loaded.stream().anyMatch(v->v.id().equals(r.id)))recipe.operation="replace";if(recipe.origin==null){var prior=EditorRuntime.state().applied.recipes.get(recipe.id);recipe.origin=prior!=null?(prior.origin!=null?prior.origin:prior.operation.equals("add")?"add":"existing"):r.operation.equals("add")?"add":"existing";}recipeIdText=recipe.id;item=null;readOnly=ro||EditorRuntime.locked();dirty=false;selectedSlot=null;propertyOffset=canvasScroll=canvasScrollX=0;rebuildWidgets();}
     private void selectLoaded(EditorRuntime.Loaded r){
         openingResolved=false;
         if(r.registryTarget()!=null||dev.kubejseditor.runtime.CompatibilityRecipes.available(r.data())||tab==5&&SimpleRecipes.enabled()){stage();CompatibilityScreenOpen.open(this,r.id());return;}
@@ -296,7 +298,7 @@ public final class WorkspaceScreen extends Screen {
         // Keep the first external snapshot for revocation verification; legacy applied rules
         // without a snapshot stay presence-only rather than storing their edited data as source.
         if(prior!=null){if(prior.source!=null)d.source=prior.source.deepCopy();}else if(d.data!=null)d.source=d.data.deepCopy();
-        selectRecipe(d,r.error()!=null);status=r.error()==null?(recipe.simple?"已导入原生字段，可查看字段信息":"已导入当前配方，修改后暂存为覆盖"):r.error();
+        selectRecipe(d,r.error()!=null);status=r.error()==null?"已选中配方，修改后点击一键应用":"此配方暂时只能查看";
     }
     private void selectItem(ItemDraft i){stage();appliedRecipeSelection=null;item=ProjectStore.JSON.fromJson(ProjectStore.JSON.toJson(i),ItemDraft.class);itemIdText=item.id;recipe=null;readOnly=EditorRuntime.locked()||EditorRuntime.state().frozen.entrySet().stream().anyMatch(e->!e.getKey().equals(WorkspaceState.GENERATED.getFirst())&&e.getValue().contains(i.id));dirty=false;propertyOffset=canvasScroll=canvasScrollX=0;rebuildWidgets();}
     private void newRecipe(){
@@ -398,9 +400,9 @@ public final class WorkspaceScreen extends Screen {
             else button("取消本条修改",canvasX,bodyY+24,110,()->cancelOperation(new PendingOperation("recipe",recipe.id,"配方禁用"))).active=!EditorRuntime.locked();
             return;
         }
-        if(!EditorCompatibility.hasRecipeType(recipe.data.get("type").getAsString())){button("兼容信息",canvasX,bodyY+24,90,()->showText("兼容信息",EditorCompatibility.unavailable(recipe.data.get("type").getAsString())+"\n\n"+EditorCompatibility.report()));return;}
+        if(!EditorCompatibility.hasRecipeType(recipe.data.get("type").getAsString()))return;
         if(VintageProcessing.dynamic(recipe.data.get("type").getAsString())){button("管理实际加工机制",canvasX,bodyY+24,130,()->vintageDynamic(recipe.data.get("type").getAsString()));return;}
-        if(readOnly){if(!EditorRuntime.locked()&&recipe.data!=null&&RecipeAdapters.get(recipe.data.get("type").getAsString())==null)button("打开强制兼容",canvasX,bodyY+72,110,()->run(()->{String id=recipe.id;SimpleRecipes.setEnabled(EditorRuntime.root(),true);EditorRuntime.invalidateRecipes();refreshRuntime();selectLoaded(Objects.requireNonNull(EditorRuntime.recipe(id)));}));if(EditorRuntime.state().frozen.getOrDefault(WorkspaceState.GENERATED.getFirst(),Set.of()).contains(recipe.id))button("创建覆盖修改",canvasX,bodyY+24,100,()->{var current=Objects.requireNonNull(EditorRuntime.recipe(recipe.id));selectLoaded(current);});button("查看数据",propX,bodyY,propW,()->showText(recipe.id,ProjectStore.JSON.toJson(recipe.data)));if(appliedRecipeSelection!=null)appliedUndoButton(canvasX,bodyY+48);else button("按 ID 禁用",propX,bodyY+24,propW,this::deleteRecipe);return;}
+        if(readOnly){if(!EditorRuntime.locked()&&recipe.data!=null&&RecipeAdapters.get(recipe.data.get("type").getAsString())==null)button("打开强制兼容",canvasX,bodyY+72,110,()->run(()->{String id=recipe.id;SimpleRecipes.setEnabled(EditorRuntime.root(),true);EditorRuntime.invalidateRecipes();refreshRuntime();selectLoaded(Objects.requireNonNull(EditorRuntime.recipe(id)));}));if(EditorRuntime.state().frozen.getOrDefault(WorkspaceState.GENERATED.getFirst(),Set.of()).contains(recipe.id))button("创建覆盖修改",canvasX,bodyY+24,100,()->{var current=Objects.requireNonNull(EditorRuntime.recipe(recipe.id));selectLoaded(current);});if(appliedRecipeSelection!=null)appliedUndoButton(canvasX,bodyY+48);else button("禁用配方",propX,bodyY+24,propW,this::deleteRecipe);return;}
         field("配方 ID",recipeIdText,s->{recipeIdText=s;changed();});
         choice("配方操作",recipe.operation,List.of("add","replace"),s->{if(!Set.of("add","replace").contains(s))throw new IllegalArgumentException("操作须为 add/replace/remove");recipe.operation=s;changed();});
         JsonObject data=recipe.data;
@@ -424,46 +426,37 @@ public final class WorkspaceScreen extends Screen {
             else if(data.has(key))rootField(data,key,label);
         }
         if(recipe.simple){
-            actionField("适配依据","查看原生字段与 JEI 槽位",()->showText("简单配方适配",SimpleRecipes.description(recipe.id,recipe.data)));
-            for(String path:SimpleRecipeAdapter.parameters(data)){var parts=List.of(path.split("/"));JsonElement node=SimpleRecipeAdapter.get(data,parts);JsonObject parent=SimpleRecipeAdapter.get(data,parts.subList(0,parts.size()-1)).getAsJsonObject();simpleParameter(parent,parts.getLast(),"参数 /"+path);}
+            for(String path:SimpleRecipeAdapter.parameters(data)){var parts=List.of(path.split("/"));JsonElement node=SimpleRecipeAdapter.get(data,parts);JsonObject parent=SimpleRecipeAdapter.get(data,parts.subList(0,parts.size()-1)).getAsJsonObject();simpleParameter(parent,parts.getLast(),CompatLabels.nameForPath(path));}
         }
         for(var e:data.entrySet())if(!recipe.simple&&!e.getKey().equals("type")&&!templateKeys.contains(e.getKey())&&e.getValue().isJsonPrimitive())rootField(data,e.getKey(),caption(e.getKey()));
-        if(!recipe.simple&&CreateRecipeTiming.usesPressCycle(data.get("type").getAsString()))actionField("加工时间","由机器动作与转速决定",()->showText("加工时间","压块和压片由机械压力机的动作周期与转速决定，没有独立的配方时间可调。已有数据中的 processing_time 保留，但不会影响这两种加工的实际耗时。"));
+        if(!recipe.simple&&CreateRecipeTiming.usesPressCycle(data.get("type").getAsString()))actionField("加工时间","由机器动作与转速决定",()->showText("加工时间","压块和压片由机械压力机的动作周期与转速决定，没有独立的配方时间可调。"));
         if(selectedSlot!=null)buildSlotFields(selectedSlot);
         {
             boolean existing=loaded.stream().anyMatch(r->r.id().equals(recipe.id));
             int w=Math.min(90,(canvasW-(existing?8:4))/(existing?3:2));
             if(data.has("results"))button("+ 产物",canvasX,bottom-26,w,()->addEntry(true,false)).active=canAdd(true,false);
-            else button("代码",canvasX,bottom-26,w,this::recipeCode);
-            button("配方操作",canvasX+w+4,bottom-26,w,this::processingActions);
-            if(existing)button("禁用配方",canvasX+(w+4)*2,bottom-26,w,this::deleteRecipe).setTooltip(Tooltip.create(UiText.component("禁用当前配方，加入操作记录；一键应用后生效")));
+            button("配方操作",canvasX+(data.has("results")?w+4:0),bottom-26,w,this::processingActions);
+            if(existing)button("禁用配方",canvasX+(w+4)*(data.has("results")?2:1),bottom-26,w,this::deleteRecipe).setTooltip(Tooltip.create(UiText.component("禁用当前配方，加入操作记录；一键应用后生效")));
         }
         if(data.has("sequence"))buildSequenceControls(data);
     }
-    private void recipeCode(){openCode();}
     private void openCode(){
-        if(recipe!=null){stage();var current=recipe;RecipeDocuments.open(this,current,readOnly?null:next->{var baseline=WorkspaceState.copy(current,RecipeDraft.class);baseline.data=CraftingGrid.generated(current);baseline.grid=null;EditorRuntime.validatePatch(baseline,next);current.grid=null;current.data=next.deepCopy();current.forceNative=true;changed();stage();});return;}
-        stage();String key=recipe!=null?"recipe:"+recipe.id:item!=null?"item:"+item.id:"";
-        codePages=CodePreview.pages(inspectionContent(),project);codeIndex=0;
-        for(int i=0;i<codePages.size();i++)if(codePages.get(i).key().equals(key)){codeIndex=i;break;}
-        tab=3;reviewMode=0;canvasScroll=canvasScrollX=listOffset=0;review=null;rebuildWidgets();
-    }
-    private EditorProject inspectionContent(){
-        var content=EditorRuntime.content();
-        if(recipe!=null)content.recipes.putIfAbsent(recipe.id,WorkspaceState.copy(recipe,RecipeDraft.class));
-        if(item!=null)content.items.putIfAbsent(item.id,WorkspaceState.copy(item,ItemDraft.class));
-        return content;
+        stage();
+        var content=new EditorProject();
+        if(recipe!=null)content.recipes.put(recipe.id,recipe);
+        else if(item!=null)content.items.put(item.id,item);
+        else content=EditorRuntime.content();
+        GeneratedCode.open(this,content);
     }
     private void switchVintageState(String type){EditorRuntime.requireEditable();VintageProcessing.switchState(recipe.data,type);selectedSlot=null;changed();stage();rebuildWidgets();}
     private void processingActions(){
-        stage();if(recipe!=null&&recipe.simple){showText("简单配方适配",SimpleRecipes.description(recipe.id,recipe.data));return;}var choices=new ArrayList<ChoiceScreen.Choice>();
+        stage();var choices=new ArrayList<ChoiceScreen.Choice>();
         if(recipe.data.has("sequence"))choices.add(new ChoiceScreen.Choice("+ 步骤",this::addSequenceStep));
-        if(recipe.data.has("ingredients")&&!CraftingGrid.supports(recipe.data)){
+        if(!recipe.simple&&recipe.data.has("ingredients")&&!CraftingGrid.supports(recipe.data)){
             if(canAdd(false,false))choices.add(new ChoiceScreen.Choice("+ 输入",()->addEntry(false,false)));
             if(canAdd(false,true))choices.add(new ChoiceScreen.Choice("+ 流体",()->addEntry(false,true)));
         }
-        if(recipe.data.has("results")&&canAdd(true,true))choices.add(new ChoiceScreen.Choice("+ 流体产物",()->addEntry(true,true)));
-        choices.add(new ChoiceScreen.Choice("查看代码",this::recipeCode));
+        if(!recipe.simple&&recipe.data.has("results")&&canAdd(true,true))choices.add(new ChoiceScreen.Choice("+ 流体产物",()->addEntry(true,true)));
         if(appliedRecipeSelection!=null)choices.add(new ChoiceScreen.Choice("撤销此条已应用修改",()->revokeAppliedRecipe(recipe.id)));
         else choices.add(new ChoiceScreen.Choice(project.recipes.containsKey(recipe.id)&&!EditorRuntime.state().applied.recipes.containsKey(recipe.id)&&loaded.stream().noneMatch(r->r.id().equals(recipe.id))?"移除未应用配方":"禁用此配方",this::deleteRecipe));
         minecraft.setScreen(new ChoiceScreen(this,"配方操作",choices));
@@ -499,7 +492,6 @@ public final class WorkspaceScreen extends Screen {
         if(slot.output()&&(!recipe.simple&&recipe.data.has("results")||recipe.simple&&object.has("chance"))){
             boolean weighted=recipe.data.has("sequence");field(weighted?"产物权重（非百分比）":"产出概率 0～1",object.has("chance")?object.get("chance").getAsString():"1",s->setSlotNumber(slot,"chance",s));
         }
-        field("数据组件 JSON",object.has("components")?object.get("components").toString():"{}",s->{JsonObject value=slot.get().isJsonObject()?slot.get().getAsJsonObject().deepCopy():new JsonObject();JsonObject components=JsonParser.parseString(s).getAsJsonObject();slot.set(RecipeCanvas.withComponents(value,components,slot.output()));changed();});
     }
     private void setSlotNumber(RecipeCanvas.Slot slot,String key,String text){JsonObject v=slot.get().getAsJsonObject().deepCopy();double n=Double.parseDouble(text);if(!Double.isFinite(n))throw new IllegalArgumentException("无效数值");v.addProperty(key,n);slot.set(v);changed();}
     private void buildSequenceControls(JsonObject data){
@@ -525,8 +517,8 @@ public final class WorkspaceScreen extends Screen {
     private void replaceStep(String type){JsonArray array=recipe.data.getAsJsonArray("sequence");RecipeCanvas.addStep(recipe.data,type);JsonElement added=array.remove(array.size()-1);array.set(selectedStep,added);selectedSlot=null;changed();}
     private void buildItem(){
         if(item==null)return;
-        if(EditorRuntime.locked()){button("查看物品数据",canvasX,bodyY+82,110,()->showText("等待事务完成",ProjectStore.JSON.toJson(item)));return;}
-        if(readOnly){button("查看手写来源",propX,bodyY,propW,()->showText("此物品已转为手写",item.id+"\n请从更多 → 脚本管理编辑源文件"));button("创建覆盖修改",canvasX,bodyY+24,100,()->{String id=item.id;item=new ItemDraft();item.id=id;item.register=false;item.texture="";item.name="";itemIdText=id;readOnly=false;dirty=false;rebuildWidgets();});return;}
+        if(EditorRuntime.locked())return;
+        if(readOnly){button("查看手写来源",propX,bodyY,propW,()->showText("此物品已转为手写",item.id+"\n请从更多 → 脚本编辑源文件"));button("创建覆盖修改",canvasX,bodyY+24,100,()->{String id=item.id;item=new ItemDraft();item.id=id;item.register=false;item.texture="";item.name="";itemIdText=id;readOnly=false;dirty=false;rebuildWidgets();});return;}
         field("物品 ID（可从 JEI 拖入已有物品）",itemIdText,s->{itemIdText=s;changed();});
 
         field("显示名称",item.name,s->{item.name=s;changed();});
@@ -542,7 +534,6 @@ public final class WorkspaceScreen extends Screen {
         if(item.register)for(var entry:item.settings.entrySet()){String key=entry.getKey();if(kind.equals("sword")&&key.equals("miningSpeed"))continue;field(caption(key),entry.getValue().getAsString(),s->{double n=Double.parseDouble(s);if(!Double.isFinite(n))throw new IllegalArgumentException("请输入有限数值");item.settings.addProperty(key,n);changed();});}
         if(item.register&&kind.equals("block"))blockFields();
         if(!item.register){
-        field("属性修饰符 JSON 列表",ProjectStore.JSON.toJson(item.attributes),s->{var type=new com.google.gson.reflect.TypeToken<List<AttributeDraft>>(){}.getType();item.attributes=ProjectStore.JSON.fromJson(s,type);item.replaceAttributes=true;changed();});
         for(int i=0;i<item.attributes.size();i++){
             int index=i;AttributeDraft attribute=item.attributes.get(i);String label="属性 "+(i+1)+" · ";
             field(label+"资源 ID",attribute.attribute,s->{EditorProject.requireId(s);attribute.attribute=s;item.replaceAttributes=true;changed();});
@@ -615,7 +606,7 @@ public final class WorkspaceScreen extends Screen {
         if(applied){minecraft.setScreen(new AppliedDeletionScreen(this,id,true));return;}var blockers=applied?EditorRuntime.itemDeletionBlockers(id):List.<String>of();
         if(!blockers.isEmpty()){showText("无法删除注册物品","请先处理并应用以下引用，再删除物品。不会自动删除其他记录。\n\n"+id+"\n\n"+String.join("\n",blockers));return;}
         String name=current.name.isBlank()?id:current.name;
-        String message=applied?"将移除编辑器对此物品的注册、名称、描述和贴图记录，保存备份后等待重启生效。背包或世界中已有的此物品／方块可能消失。其他待办不会提交，可从更多整批回滚。":"将删除这条未应用的物品注册。其他待办保留；引用它的配方会标记缺失物品。";
+        String message=applied?"将移除编辑器对此物品的注册、名称、描述和贴图记录，保存备份后等待重启生效。背包或世界中已有的此物品／方块可能消失。其他待办不会提交，可从更多还原上次应用。":"将删除这条未应用的物品注册。其他待办保留；引用它的配方会标记缺失物品。";
         minecraft.setScreen(new ConfirmScreen(confirmed->{minecraft.setScreen(this);if(confirmed)run(()->{
             if(applied)EditorRuntime.deleteRegisteredItem(id);else EditorRuntime.cancel(new PendingOperation("item",id,"物品注册"));
             if(item!=null&&item.id.equals(id)){item=null;dirty=false;selectedSlot=null;invalidFields.clear();}
@@ -659,7 +650,7 @@ public final class WorkspaceScreen extends Screen {
         if(selectedConfig==null)return;
         if(EditorRuntime.locked())return;
         var e=selectedConfig;
-        if(!e.editable()){button("此参数暂不支持编辑",canvasX,bodyY+24,120,()->showText("参数类型",e.valueType().getName()+"\n"+ConfigLabels.description(e)));return;}
+        if(!e.editable()){button("此参数暂不支持编辑",canvasX,bodyY+24,120,()->showText("参数类型",ConfigLabels.description(e)));return;}
         if(e.valueType()==Boolean.class)choice("参数值",configText.equals("true")?"开启":"关闭",List.of("关闭","开启"),s->configText=String.valueOf(s.equals("开启")));
         else field("参数值",configText,s->configText=s);
         button("加入操作记录",canvasX,bodyY+24,90,()->{EditorRuntime.requireEditable();CreateConfigs.queue(e,configText);try{EditorRuntime.saveDraft();}catch(Exception ex){throw new IllegalStateException(ex);}review=null;status="参数已加入操作记录，需重启生效";rebuildWidgets();});
@@ -679,7 +670,7 @@ public final class WorkspaceScreen extends Screen {
             }
             EditBox box=new EditBox(font,propX,y,propW,19,Component.literal(f.label));box.setMaxLength(32767);box.setValue(f.value);
             box.setEditable(!EditorRuntime.locked());
-            box.setResponder(s->{try{f.set.accept(s);invalidFields.remove(f.label);box.setTextColor(0xFFE2E8F0);}catch(Exception e){invalidFields.put(f.label,e.getMessage());box.setTextColor(0xFFFCA5A5);status=e.getMessage();}});addRenderableWidget(box);
+            box.setResponder(s->{try{f.set.accept(s);invalidFields.remove(f.label);box.setTextColor(0xFFE2E8F0);}catch(Exception e){invalidFields.put(f.label,e.getMessage());box.setTextColor(0xFFFCA5A5);status="请检查输入内容";}});addRenderableWidget(box);
         }
     }
     private String formOptionName(Form f){
@@ -692,70 +683,36 @@ public final class WorkspaceScreen extends Screen {
         if(f.label.equals("最低挖掘等级"))return switch(f.value){case "stone"->"石及以上";case "iron"->"铁及以上";case "diamond"->"钻石及以上";default->"不限定";};
         return optionName(f.value);
     }
-    private void buildReview(){
-        issues=EditorRuntime.validationIssues();
-        if(review==null&&issues.isEmpty()&&!EditorRuntime.locked())try{review=EditorRuntime.review();}catch(Exception e){issues=List.of(new ValidationIssue("project","应用检查",e.getMessage()));}
-        codePages=CodePreview.pages(inspectionContent(),project);codeIndex=Math.min(codeIndex,Math.max(0,codePages.size()-1));
-        List<Row> list=new ArrayList<>();
-        if(reviewMode==0)for(int i=0;i<codePages.size();i++){int n=i;var page=codePages.get(i);list.add(new Row(page.title(),page.key(),()->{codeIndex=n;canvasScroll=canvasScrollX=0;rebuildWidgets();}));}
-        if(reviewMode==1)for(var issue:issues)list.add(new Row("错误 · "+issue.key().substring(issue.key().indexOf(':')+1),issue.text(),()->{
-            var op=EditorRuntime.operations().stream().filter(v->v.key().equals(issue.key())).findFirst();if(op.isPresent()){selectOperation(op.get());focusIssue(issue);}else showText("检查详情",issue.text());
-        }));
-        if(reviewMode==2&&review!=null)for(int i=0;i<review.changes().size();i++){int n=i;var c=review.changes().get(i);list.add(new Row(c.path().getFileName().toString(),c.path().toString(),()->{reviewIndex=n;canvasScroll=canvasScrollX=0;rebuildWidgets();}));}rows=list;
-        listOffset=Math.min(listOffset,Math.max(0,rows.size()-visibleRows()));
-        String[] modes={"代码","检查结果","文件差异"};for(int i=0;i<modes.length;i++){int mode=i;button((reviewMode==i?"● ":"")+modes[i],listX+i*77,48,74,()->{reviewMode=mode;listOffset=canvasScroll=canvasScrollX=0;rebuildWidgets();});}
-        button("重新检查",listX+234,48,80,()->{review=null;rebuildWidgets();});
-        button("复制当前内容",listX,74,100,()->minecraft.keyboardHandler.setClipboard(reviewText()));
-        if(!EditorRuntime.activationError.isBlank())button("错误详情",listX+104,74,80,()->showText("加载结果",EditorRuntime.activationError));
-        footer();
-    }
-    private String reviewText(){
-        if(reviewMode==0)return codePages.isEmpty()?"暂无表单记录或源码待办。手写文件可从更多 → 脚本管理查看。":codePages.get(codeIndex).content();
-        if(reviewMode==1){
-            String requirements=review!=null?(review.restartRequired()?"生效要求：需要重启游戏。":"生效要求：应用后自动按需重载。"):
-                EditorRuntime.state().activation!=null?(EditorRuntime.state().activation.restart?"生效要求：已保存，等待重启验证。":"生效要求：等待本轮加载验证。"):"尚无可应用的文件更改。";
-            return requirements+"\n\n"+(issues.isEmpty()?"检查通过。":issues.stream().map(ValidationIssue::text).collect(java.util.stream.Collectors.joining("\n\n")))+(EditorRuntime.activationError.isBlank()?"":"\n\n加载错误：\n"+EditorRuntime.activationError);
-        }
-        if(review==null)return issues.isEmpty()?"暂无可用文件差异；等待中的事务请完成验证或回滚。":"存在检查错误，修正后才能生成完整文件差异。原始数据仍可在代码页查看。";
-        return review.changes().isEmpty()?"文件内容没有变化。":diff(review.changes().get(Math.min(reviewIndex,review.changes().size()-1)));
-    }
     private void focusIssue(ValidationIssue issue){
-        status="错误："+issue.message();if(recipe==null||!issue.key().equals("recipe:"+recipe.id))return;
+        status="请检查这条修改的数值和材料";if(recipe==null||!issue.key().equals("recipe:"+recipe.id))return;
         slots=RecipeCanvas.slots(recipe);
         selectedSlot=RecipeIssueTarget.find(recipe.data,slots,issue.pointer());
         if(selectedSlot!=null&&recipe.data.has("sequence")){canvasScrollX=Math.max(0,(int)(selectedSlot.x()*SequenceLayout.scale(canvasW-12))-20);canvasScroll=Math.max(0,selectedSlot.y()-100);}
         propertyOffset=0;rebuildWidgets();
         for(int i=0;i<form.size();i++)if(selectedSlot!=null&&form.get(i).label.startsWith("选中槽")||selectedSlot==null&&!issue.pointer().isEmpty()&&form.get(i).label.equals(caption(issue.pointer().substring(1)))){propertyOffset=i;rebuildWidgets();break;}
     }
-    private String diff(FileTransaction.Change c){
-        String[] a=c.beforeText().split("\n",-1),b=c.afterText().split("\n",-1);int start=0;while(start<a.length&&start<b.length&&a[start].equals(b[start]))start++;
-        int end=0;while(end<a.length-start&&end<b.length-start&&a[a.length-1-end].equals(b[b.length-1-end]))end++;
-        StringBuilder s=new StringBuilder(c.path()+"\n");for(int i=Math.max(0,start-2);i<start;i++)s.append("  ").append(a[i]).append('\n');for(int i=start;i<a.length-end;i++)s.append("- ").append(a[i]).append('\n');for(int i=start;i<b.length-end;i++)s.append("+ ").append(b[i]).append('\n');return s.toString();
-    }
     private void renderBg(GuiGraphics g,float partial,int mouseX,int mouseY){
         g.fill(leftPos,topPos,leftPos+imageWidth,topPos+imageHeight,0xFA101923);g.fill(listX-2,bodyY-24,listX+listW+2,bottom,0xFF1B2735);g.fill(canvasX-2,bodyY-24,canvasX+canvasW+2,bottom,0xFF16212E);g.fill(propX-2,bodyY-24,propX+propW+2,bottom,0xFF1B2735);
-        if(tab==3)g.fill(canvasX-2,bodyY-24,propX+propW+2,bottom,0xFF16212E);
         g.drawString(font,"KubeJS Editor",listX,topPos+4,0xFF7DD3FC,false);
-        if(tab!=3&&tab!=4)for(int divider:new int[]{canvasX-5,propX-5})g.fill(divider,bodyY-22,divider+2,bottom,mouseX>=divider-3&&mouseX<=divider+4?0xFF7DD3FC:0xFF263749);
-        if(tab!=3&&tab!=4)g.drawString(font,UiText.format("操作记录 · %s 条",EditorRuntime.operations().size()),listX,bodyY-36,0xFF94A3B8,false);
+        if(tab!=4)for(int divider:new int[]{canvasX-5,propX-5})g.fill(divider,bodyY-22,divider+2,bottom,mouseX>=divider-3&&mouseX<=divider+4?0xFF7DD3FC:0xFF263749);
+        if(tab!=4)g.drawString(font,UiText.format("操作记录 · %s 条",EditorRuntime.operations().size()),listX,bodyY-36,0xFF94A3B8,false);
         for(int i=listOffset;i<Math.min(rows.size(),listOffset+visibleRows());i++){int y=bodyY+(i-listOffset)*30;if(mouseX>=listX&&mouseX<listX+listW&&mouseY>=y&&mouseY<y+29)g.fill(listX,y,listX+listW,y+29,0xFF33465C);var row=rows.get(i);boolean error=row.operation()!=null&&issues.stream().anyMatch(v->v.key().equals(row.operation().key()));
             if(tab==4){String badge=row.detail.contains("删除失败")?"删除失败，须回滚":row.detail.contains("删除已保存")?"删除等待重启":row.detail.contains("撤销失败")?"撤销失败，须回滚":row.detail.contains("正在撤销")?"正在撤销":row.detail.contains("加载失败")?"加载失败，须回滚":row.detail.contains("等待重启")?"等待重启":row.detail.contains("等待加载")?"等待加载验证":"已生效";g.drawString(font,badge,listX+3,y+1,badge.equals("已生效")?0xFF86EFAC:0xFFFDE68A,false);g.drawString(font,font.plainSubstrByWidth(row.label,listW-(row.operation()==null?5:26)),listX+3,y+15,0xFFCBD5E1,false);}
             else if(row.operation()!=null){g.drawString(font,row.operation().title()+(error?" · 有错误":""),listX+3,y+1,error?0xFFFCA5A5:0xFF7DD3FC,false);g.drawString(font,font.plainSubstrByWidth(row.label,listW-26),listX+3,y+15,error?0xFFFCA5A5:0xFFCBD5E1,false);}
             else g.drawString(font,font.plainSubstrByWidth(row.label,listW-5),listX+3,y+8,0xFFCBD5E1,false);}
 
-        if(tab==3){renderReview(g);return;}
         if(tab==4){
-            int y=bodyY+12;for(String line:List.of("已有修改",existingMode==0?"选择已应用的配方；源码见更多 → 脚本管理":"统一管理物品注册与属性修改",EditorRuntime.state().activation==null?"没有等待生效的事务":EditorRuntime.state().activation.restart?"存在等待重启的修改":"存在等待成功重载的修改")){g.drawString(font,font.plainSubstrByWidth(line,canvasW-16),canvasX+8,y,0xFFCBD5E1,false);y+=20;}if(!EditorRuntime.activationError.isBlank())g.drawString(font,font.plainSubstrByWidth(EditorRuntime.activationError,canvasW-16),canvasX+8,y+10,0xFFFCA5A5,false);return;
+            int y=bodyY+12;for(String line:List.of("已有修改",existingMode==0?"选择已应用的配方；源码见更多 → 脚本编辑":"统一管理物品注册与属性修改",EditorRuntime.state().activation==null?"所有修改均已生效":EditorRuntime.state().activation.restart?"存在等待重启的修改":"存在等待成功重载的修改")){g.drawString(font,font.plainSubstrByWidth(line,canvasW-16),canvasX+8,y,0xFFCBD5E1,false);y+=20;}if(!EditorRuntime.activationError.isBlank())g.drawString(font,font.plainSubstrByWidth("应用失败，可还原上次应用",canvasW-16),canvasX+8,y+10,0xFFFCA5A5,false);return;
         }
         for(int i=propertyOffset;i<Math.min(form.size(),propertyOffset+Math.max(1,(bottom-formTop-16)/38));i++)g.drawString(font,font.plainSubstrByWidth(UiText.text(form.get(i).label),propW),propX,formTop+(i-propertyOffset)*38+2,0xFF94A3B8,false);
         if(tab==2&&createTab==1){renderConfig(g);return;}
         if(item!=null){if(item!=null){var id=ResourceLocation.tryParse(item.id);ItemStack stack=id!=null&&BuiltInRegistries.ITEM.containsKey(id)?new ItemStack(BuiltInRegistries.ITEM.get(id)):new ItemStack(net.minecraft.world.item.Items.PAPER);g.fill(canvasX+24,bodyY+20,canvasX+60,bodyY+56,0xFF334155);g.renderItem(stack,canvasX+34,bodyY+30);g.drawString(font,item.register?ItemKinds.NAMES.get(ItemKinds.kind(item))+(id!=null&&BuiltInRegistries.ITEM.containsKey(id)?" · 已注册，修改需重启":" · 重启后注册"):"已有物品 · 拖入选择",canvasX+6,bodyY+64,0xFFCBD5E1,false);}return;}
-        if(recipe==null){canvasMessage(g,tab==5?"选择配方或从 JEI 打开实际来源，也可拖入机器；自动读取可编辑字段。":UiText.text("通过上方入口选择或新增内容"),bodyY+18,0xFF94A3B8);return;}
+        if(recipe==null){canvasMessage(g,tab==5?"选择配方或从 JEI 打开实际来源，也可拖入机器；点选材料即可修改。":UiText.text("通过上方入口选择或新增内容"),bodyY+18,0xFF94A3B8);return;}
         if(recipe.operation.equals("remove")){g.drawString(font,appliedRecipeSelection==null?"配方禁用 · 一键应用后生效":"已禁用此配方 · 撤销修改可恢复原来源",canvasX+8,bodyY+4,0xFFFCA5A5,false);return;}
         if(!EditorCompatibility.hasRecipeType(recipe.data.get("type").getAsString())){canvasMessage(g,EditorCompatibility.unavailable(recipe.data.get("type").getAsString())+"；可取消此条待办，安装对应模组后继续编辑。",bodyY+52);return;}
         if(VintageProcessing.dynamic(recipe.data.get("type").getAsString())){canvasMessage(g,VintageProcessing.explanation(recipe.data.get("type").getAsString()),bodyY+56);return;}
-        if(readOnly&&EditorRuntime.locked()){g.drawString(font,"批次已提交，编辑已锁定；可查看或整批回滚",canvasX+8,bodyY+4,0xFFFDE68A,false);return;}
-        if(readOnly&&slots.isEmpty()){canvasMessage(g,"只读 · "+status+"。可查看原始数据和适配说明。",bodyY+36);return;}
+        if(readOnly&&EditorRuntime.locked()){g.drawString(font,"批次已提交，编辑已锁定；可查看或还原上次应用",canvasX+8,bodyY+4,0xFFFDE68A,false);return;}
+        if(readOnly&&slots.isEmpty()){canvasMessage(g,"这条配方只能查看，暂时无法修改。",bodyY+36);return;}
         renderRecipeCanvas(g,partial);
     }
     private Rect2i slotBounds(RecipeCanvas.Slot slot){return new Rect2i(canvasFit.px(slot.x()),canvasFit.py(slot.y()),canvasFit.size(22),canvasFit.size(22));}
@@ -827,27 +784,18 @@ public final class WorkspaceScreen extends Screen {
         if(id==null)return FluidStack.EMPTY;JsonObject encoded=new JsonObject();encoded.addProperty("id",id);encoded.addProperty("amount",o.has("amount")?o.get("amount").getAsInt():1000);if(o.has("components"))encoded.add("components",o.get("components"));
         return FluidStack.CODEC.parse(minecraft.level.registryAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE),encoded).result().orElse(FluidStack.EMPTY);
     }
-    private void renderReview(GuiGraphics g){
-        int right=propX+propW;g.enableScissor(canvasX,74,right,96);
-        g.drawString(font,"查看代码 · "+issues.size()+" 项检查问题"+(review==null?"":" · "+review.changes().size()+" 个文件 · "+(review.restartRequired()?"需要重启":"可重载")),canvasX+4,80,issues.isEmpty()?0xFF7DD3FC:0xFFFCA5A5,false);g.disableScissor();
-        g.enableScissor(canvasX,bodyY,right,bottom);int y=bodyY+4-canvasScroll;
-        for(String line:reviewText().split("\n",-1)){
-            if(reviewMode==1){for(var wrapped:font.split(Component.literal(line),right-canvasX-12)){g.drawString(font,wrapped,canvasX+4,y,issues.isEmpty()?0xFFCBD5E1:0xFFFCA5A5,false);y+=12;}}
-            else {g.drawString(font,line,canvasX+4-canvasScrollX,y,line.startsWith("+")?0xFF86EFAC:line.startsWith("-")?0xFFFCA5A5:0xFFCBD5E1,false);y+=11;}
-        }g.disableScissor();
-    }
     private void canvasMessage(GuiGraphics g,String message,int y){canvasMessage(g,message,y,0xFFFDE68A);}
     private void canvasMessage(GuiGraphics g,String message,int y,int color){g.enableScissor(canvasX,bodyY,canvasX+canvasW,bottom-30);for(var line:font.split(Component.literal(message),Math.max(20,canvasW-16))){g.drawString(font,line,canvasX+8,y,color,false);y+=12;}g.disableScissor();}
-    private void renderConfig(GuiGraphics g){if(selectedConfig==null){canvasMessage(g,"当前没有可编辑的机械动力配置。请安装对应模组并进入世界后刷新；若当前版本不支持配置读取，可查看兼容信息。",bodyY+20);return;}g.enableScissor(canvasX,bodyY+82,canvasX+canvasW,bottom-28);int y=bodyY+92-canvasScroll;for(String line:List.of(ConfigLabels.name(selectedConfig),"分类："+ConfigLabels.category(selectedConfig),"当前："+ConfigLabels.value(selectedConfig.current()),"默认："+ConfigLabels.value(selectedConfig.spec().getDefault()),"范围："+(selectedConfig.spec().getRange()==null?"由模组校验":selectedConfig.spec().getRange()),"作用域："+dev.kubejseditor.config.ConfigNames.scope(selectedConfig.config().getType().name()),"生效：重启游戏")){g.drawString(font,font.plainSubstrByWidth(line,canvasW-8),canvasX+4,y,0xFFCBD5E1,false);y+=16;}g.disableScissor();}
+    private void renderConfig(GuiGraphics g){if(selectedConfig==null){canvasMessage(g,"当前没有可编辑的机械动力配置。请安装对应模组并进入世界后刷新。",bodyY+20);return;}g.enableScissor(canvasX,bodyY+82,canvasX+canvasW,bottom-28);int y=bodyY+92-canvasScroll;for(String line:List.of(ConfigLabels.name(selectedConfig),"分类："+ConfigLabels.category(selectedConfig),"当前："+ConfigLabels.value(selectedConfig.current()),"默认："+ConfigLabels.value(selectedConfig.spec().getDefault()),"范围："+(selectedConfig.spec().getRange()==null?"由模组校验":selectedConfig.spec().getRange()),"作用域："+dev.kubejseditor.config.ConfigNames.scope(selectedConfig.config().getType().name()),"生效：重启游戏")){g.drawString(font,font.plainSubstrByWidth(line,canvasW-8),canvasX+4,y,0xFFCBD5E1,false);y+=16;}g.disableScissor();}
     @Override public void tick(){super.tick();if(activationSeen!=EditorRuntime.state().activation){refreshRuntime();rebuildWidgets();}if(dirty&&!EditorRuntime.locked()&&++autosaveTicks>=20){autosaveTicks=0;try{
         String focus=getFocused() instanceof EditBox box?box.getMessage().getString():null;int cursor=getFocused() instanceof EditBox box?box.getCursorPosition():0;
         stage();rebuildWidgets();if(focus!=null)for(var child:children())if(child instanceof EditBox box&&box.getMessage().getString().equals(focus)){setFocused(box);box.setCursorPosition(Math.min(cursor,box.getValue().length()));break;}
-    }catch(Exception e){status="错误："+e.getMessage();}}}
+    }catch(Exception e){status="操作未完成，请检查当前选择和输入内容";}}}
     @Override public void renderBackground(GuiGraphics g,int x,int y,float partial){g.fill(0,0,width,height,0xFF0B121A);renderBg(g,partial,x,y);}
     @Override public void render(GuiGraphics g,int x,int y,float partial){super.render(g,x,y,partial);g.drawString(font,font.plainSubstrByWidth(UiText.text(status),imageWidth-12),listX,height-39,status.startsWith("错误")?0xFFFCA5A5:0xFF94A3B8,false);
         if(EditorRuntime.busy())g.drawString(font,"正在应用，请稍候…",propX,height-39,0xFFFDE68A,false);
         if(x>=listX&&x<listX+listW&&y>=bodyY&&y<bottom){int i=listOffset+(y-bodyY)/30;if(i<rows.size()&&(rows.get(i).operation()==null||x<listX+listW-22))g.renderTooltip(font,Arrays.stream(rows.get(i).detail.split("\n")).<Component>map(Component::literal).toList(),Optional.empty(),x,y);}
-        if(recipe!=null&&!recipe.operation.equals("remove"))for(var slot:slots){var r=visibleSlotBounds(slot);if(r!=null&&r.contains(x,y)){g.renderTooltip(font,List.of(Component.literal(slot.label()+(recipe.simple?" · 简单适配仅替换槽位":" · 点击编辑，右键清空")),Component.literal(ProjectStore.JSON.toJson(slot.get()))),Optional.empty(),x,y);break;}}
+        if(recipe!=null&&!recipe.operation.equals("remove"))for(var slot:slots){var r=visibleSlotBounds(slot);if(r!=null&&r.contains(x,y)){g.renderTooltip(font,List.of(Component.literal(CompatLabels.describeSlot(slot.get(),slot.fluid())),Component.literal(recipe.simple?"点击选择材料":"点击选择，右键清空")),Optional.empty(),x,y);break;}}
     inventory.render(g,x,y);}
     private final InventorySampleWindow inventory=new InventorySampleWindow(value->ghostTargets(),this::pickInventorySample);
     public InventorySampleWindow inventoryWindow(){return inventory;}
@@ -870,16 +818,16 @@ public final class WorkspaceScreen extends Screen {
     @Override public boolean mouseClicked(double x,double y,int button){
         if(inventory.click(x,y,button))return true;
         if(EditorRuntime.busy())return true;
-        if(tab!=3&&tab!=4&&button==0&&y>=bodyY-24&&y<bottom){if(Math.abs(x-(canvasX-4))<=4){draggingPanel=1;return true;}if(Math.abs(x-(propX-4))<=4){draggingPanel=2;return true;}}
-        if(tab!=3&&tab!=4&&recipe!=null&&recipe.data.has("sequence")&&button==0&&x>=canvasLeft()&&x<canvasRight()&&y>=bodyY+18&&y<bodyY+28){draggingSequence=true;scrollSequenceTo(x);return true;}
+        if(tab!=4&&button==0&&y>=bodyY-24&&y<bottom){if(Math.abs(x-(canvasX-4))<=4){draggingPanel=1;return true;}if(Math.abs(x-(propX-4))<=4){draggingPanel=2;return true;}}
+        if(tab!=4&&recipe!=null&&recipe.data.has("sequence")&&button==0&&x>=canvasLeft()&&x<canvasRight()&&y>=bodyY+18&&y<bodyY+28){draggingSequence=true;scrollSequenceTo(x);return true;}
         // AbstractContainerScreen consumes empty-area clicks and can send inventory packets.
         // Dispatch native widgets directly, then handle our virtual rows and slots.
         for(var child:children())if(child.mouseClicked(x,y,button)){setFocused(child);if(button==0)setDragging(true);return true;}
         setFocused(null);
         if(x>=listX&&x<listX+listW&&y>=bodyY&&y<bottom){int index=listOffset+(int)(y-bodyY)/30;if(index<rows.size())run(rows.get(index).select::run);return true;}
-        if(tab==3||tab==4)return false;
+        if(tab==4)return false;
         if(recipe!=null&&!readOnly)for(var slot:slots){var b=visibleSlotBounds(slot);if(b!=null&&b.contains((int)x,(int)y)){
-            selectedSlot=slot;selectedStep=slot.label().startsWith("步骤 ")?Integer.parseInt(slot.label().substring(3))-1:-1;if(button==1){if(recipe.simple)status="简单适配保留现有槽位，请替换物品";else {slot.set(JsonNull.INSTANCE);selectedSlot=null;changed();}}propertyOffset=0;rebuildWidgets();return true;
+            selectedSlot=slot;selectedStep=slot.label().startsWith("步骤 ")?Integer.parseInt(slot.label().substring(3))-1:-1;if(button==1){if(recipe.simple)status="这个格子需要材料，请选择替换物品";else {slot.set(JsonNull.INSTANCE);selectedSlot=null;changed();}}propertyOffset=0;rebuildWidgets();return true;
         }}
         if(recipe!=null&&!readOnly&&recipe.data.has("sequence")&&x>=canvasLeft()&&x<canvasRight()&&y>=canvasTop()&&y<canvasBottom()){
             double lx=canvasFit.localX(x),ly=canvasFit.localY(y);var steps=recipe.data.getAsJsonArray("sequence");for(int i=0;i<steps.size();i++){int sx=SequenceLayout.cardX(recipe.data,i),sy=SequenceLayout.cardY(recipe.data,i);if(lx>=sx&&lx<sx+SequenceLayout.CARD_WIDTH&&ly>=sy&&ly<sy+SequenceLayout.CARD_HEIGHT){selectedStep=i;selectedSlot=slots.stream().filter(v->v.label().equals("步骤 "+(selectedStep+1))).findFirst().orElse(null);propertyOffset=0;rebuildWidgets();return true;}}
@@ -890,11 +838,11 @@ public final class WorkspaceScreen extends Screen {
     @Override public boolean mouseScrolled(double x,double y,double dx,double dy){
         if(inventory.scroll(x,y))return true;
         if(x<leftPos||x>=leftPos+imageWidth)return false;
-        if(x>=propX&&tab!=3){propertyOffset=Math.max(0,propertyOffset-(int)dy);rebuildWidgets();return true;}
+        if(x>=propX){propertyOffset=Math.max(0,propertyOffset-(int)dy);rebuildWidgets();return true;}
         if(x<canvasX){listOffset=Math.max(0,Math.min(Math.max(0,rows.size()-visibleRows()),listOffset-(int)dy*3));rebuildWidgets();return true;}
-        if(hasShiftDown()||dx!=0||tab!=3&&recipe!=null&&recipe.data.has("sequence")&&y<bodyY+30)canvasScrollX=Math.max(0,Math.min(tab!=3&&recipe!=null&&recipe.data.has("sequence")?sequenceScrollMax:Integer.MAX_VALUE,canvasScrollX-(int)(dx!=0?dx:dy)*40));else canvasScroll=Math.max(0,canvasScroll-(int)dy*24);return true;
+        if(hasShiftDown()||dx!=0||recipe!=null&&recipe.data.has("sequence")&&y<bodyY+30)canvasScrollX=Math.max(0,Math.min(recipe!=null&&recipe.data.has("sequence")?sequenceScrollMax:Integer.MAX_VALUE,canvasScrollX-(int)(dx!=0?dx:dy)*40));else canvasScroll=Math.max(0,canvasScroll-(int)dy*24);return true;
     }
     @Override public boolean keyPressed(int key,int scan,int modifiers){if(key==GLFW.GLFW_KEY_ESCAPE&&inventory.isOpen()){inventory.close();return true;}if(EditorRuntime.busy())return true;if(key==GLFW.GLFW_KEY_ESCAPE){onClose();return true;}if(getFocused() instanceof EditBox box)return box.keyPressed(key,scan,modifiers);return super.keyPressed(key,scan,modifiers);}
-    @Override public void onClose(){try{if(!EditorRuntime.locked()){stage();EditorRuntime.saveDraft();}minecraft.setScreen(returnTo);}catch(Exception e){status="错误："+e.getMessage();}}
+    @Override public void onClose(){try{if(!EditorRuntime.locked()){stage();EditorRuntime.saveDraft();}minecraft.setScreen(returnTo);}catch(Exception e){status="操作未完成，请检查当前选择和输入内容";}}
     @Override public boolean isPauseScreen(){return false;}
 }

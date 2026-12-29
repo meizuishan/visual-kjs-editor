@@ -17,9 +17,45 @@ public final class CompatAutoDiscovery {
     private void add(Field f){definition.fields.removeIf(old->old.kind==Kind.JSON&&(old.path.equals(f.path)||f.path.startsWith(old.path+"/")));definition.fields.removeIf(old->old.path.equals(f.path));definition.fields.add(f);}
     private void walk(JsonElement value,String path,int depth){if(depth>10||definition.fields.size()>=240||covered(path))return;if(!path.isEmpty()&&!value.isJsonArray()){
             var fields=new ArrayList<Field>();for(var role:List.of(Role.INPUT,Role.OUTPUT,Role.CATALYST))for(var kind:List.of(Kind.ITEM,Kind.FLUID)){var f=new Field(path,path,kind,role);CompatFields.shape(f,value);if(role==Role.OUTPUT&&f.quantity.isBlank()&&value.isJsonObject()&&value.getAsJsonObject().has("id"))f.quantity=kind==Kind.ITEM?"count":"amount";var p=single(f);var b=p.bindings().getFirst();var signature=CompatIngredients.binding(p,b);if(signature.isEmpty())continue;var matching=view.slots().stream().filter(s->roleMatches(role,s.role())&&(kind==Kind.ITEM?s.item():s.fluid())&&CompatIngredients.identities(s.ingredients()).equals(CompatIngredients.identities(signature))).toList();if(!matching.isEmpty())fields.add(f);}
-            for(var type:CompatIngredientTypes.others())try{CompatIngredientTypes.decode(type.getUid(),value);var f=new Field(path,path,Kind.OTHER,Role.PARAMETER);f.ingredientType=type.getUid();String signature=CompatIngredientTypes.signature(CompatIngredientTypes.decode(type.getUid(),value));var roles=view.slots().stream().filter(s->s.ingredients().contains(signature)).map(s->role(s.role())).distinct().toList();if(roles.size()==1){f.role=roles.getFirst();fields.add(f);}}catch(RuntimeException ignored){}
-            var unique=fields.stream().filter(f->f.role!=Role.CATALYST||fields.stream().noneMatch(other->other.kind==f.kind&&other.role==Role.INPUT)).toList();if(unique.size()==1){add(unique.getFirst());return;}if(!unique.isEmpty()){var f=unique.getFirst();f.role=Role.PARAMETER;f.readOnlyReason="字段对应多个槽位角色，请在初级模式确认用途";add(f);return;}
-            if(value.isJsonPrimitive()){var primitive=value.getAsJsonPrimitive();if(primitive.isNumber()||primitive.isBoolean()){add(new Field(path,path,primitive.isBoolean()?Kind.BOOLEAN:Kind.NUMBER,primitive.isBoolean()?Role.CONDITION:Role.PARAMETER));return;}}
+            for(var type:CompatIngredientTypes.others())try{
+                JsonElement probe=value;String nestedPath="";
+                Object decoded=null;
+                try{decoded=CompatIngredientTypes.decode(type.getUid(),probe);}catch(RuntimeException ignored){}
+                if(decoded==null&&value.isJsonObject()){
+                    for(var child:value.getAsJsonObject().entrySet()){
+                        if(child.getValue().isJsonObject()||child.getValue().isJsonPrimitive()){
+                            try{decoded=CompatIngredientTypes.decode(type.getUid(),child.getValue());nestedPath="/"+CompatJson.escape(child.getKey());break;}catch(RuntimeException ignored){}
+                        }
+                    }
+                }
+                if(decoded!=null){
+                    var f=new Field(path,path,Kind.OTHER,Role.PARAMETER);f.ingredientType=type.getUid();f.valuePath=nestedPath;
+                    String signature=CompatIngredientTypes.signature(decoded);
+                    var roles=view.slots().stream().filter(s->s.ingredients().contains(signature)).map(s->role(s.role())).distinct().toList();
+                    if(roles.size()==1){f.role=roles.getFirst();fields.add(f);}
+                    else if(roles.isEmpty()){
+                        // Infer role from path name when the JEI ingredient type matches directly by codec.
+                        String lower=path.toLowerCase(Locale.ROOT);
+                        f.role=(lower.contains("out")||lower.contains("result"))?Role.OUTPUT:Role.INPUT;
+                        fields.add(f);
+                    }
+                }
+            }catch(RuntimeException ignored){}
+            var unique=fields.stream().filter(f->f.role!=Role.CATALYST||fields.stream().noneMatch(other->other.kind==f.kind&&other.role==Role.INPUT)).toList();if(unique.size()==1){add(unique.getFirst());return;}if(!unique.isEmpty()){var f=unique.getFirst();f.role=Role.PARAMETER;f.readOnlyReason="字段对应多个槽位角色";add(f);return;}
+            if(value.isJsonPrimitive()){
+                var primitive=value.getAsJsonPrimitive();
+                if(primitive.isNumber()||primitive.isBoolean()){add(new Field(path,path,primitive.isBoolean()?Kind.BOOLEAN:Kind.NUMBER,primitive.isBoolean()?Role.CONDITION:Role.PARAMETER));return;}
+                if(primitive.isString()){
+                    String s=primitive.getAsString();
+                    String reg=detectRegistryId(s);
+                    if(!reg.isEmpty()){
+                        var f=new Field(path,path,Kind.STRING,inferStringRole(path));
+                        f.registry=reg;
+                        add(f);
+                        return;
+                    }
+                }
+            }
         }
         if(value.isJsonObject()){for(var entry:value.getAsJsonObject().entrySet())if(!Set.of("type","components","neoforge:conditions").contains(entry.getKey()))walk(entry.getValue(),path+"/"+CompatJson.escape(entry.getKey()),depth+1);}
         else if(value.isJsonArray()){for(int i=0;i<value.getAsJsonArray().size();i++)walk(value.getAsJsonArray().get(i),path+"/"+i,depth+1);}
@@ -28,4 +64,24 @@ public final class CompatAutoDiscovery {
     private void groupLists(){var parents=new LinkedHashSet<String>();for(var f:definition.fields)if(f.path.matches(".*/[0-9]+$"))parents.add(f.path.substring(0,f.path.lastIndexOf('/')));for(String parent:parents){var raw=CompatJson.get(data,parent);if(!raw.isJsonArray()||raw.getAsJsonArray().isEmpty())continue;var grouped=definition.fields.stream().filter(f->f.path.startsWith(parent+"/")&&f.path.substring(parent.length()+1).matches("[0-9]+")&&f.slot()).toList();if(grouped.size()!=raw.getAsJsonArray().size())continue;var first=grouped.getFirst();if(grouped.stream().anyMatch(f->!CompatFields.sameSlotSemantics(first,f)))continue;var combined=ProjectStore.JSON.fromJson(ProjectStore.JSON.toJson(first),Field.class);combined.path=parent;combined.label=parent;combined.list=true;combined.template=raw.getAsJsonArray().get(0).deepCopy();definition.fields.removeAll(grouped);add(combined);}}
     private static boolean roleMatches(Role role,RecipeIngredientRole slot){return role==Role.OUTPUT?slot==RecipeIngredientRole.OUTPUT:role==Role.CATALYST?slot==RecipeIngredientRole.CATALYST:slot==RecipeIngredientRole.INPUT;}
     private static Role role(RecipeIngredientRole role){return role==RecipeIngredientRole.OUTPUT?Role.OUTPUT:role==RecipeIngredientRole.CATALYST?Role.CATALYST:Role.INPUT;}
+    private static String detectRegistryId(String text){
+        if(text==null||text.isBlank()||text.length()>128)return "";
+        String raw=text.startsWith("#")?text.substring(1):text;
+        var loc=net.minecraft.resources.ResourceLocation.tryParse(raw);
+        if(loc==null||!raw.contains(":"))return "";
+        if(text.startsWith("#"))return "tag";
+        if(net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.containsKey(loc))return "minecraft:entity_type";
+        if(net.minecraft.core.registries.BuiltInRegistries.POTION.containsKey(loc))return "minecraft:potion";
+        if(net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(loc)&&!net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(loc))return "minecraft:block";
+        if(net.minecraft.core.registries.BuiltInRegistries.FLUID.containsKey(loc))return "minecraft:fluid";
+        if(net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(loc))return "minecraft:item";
+        if(net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(loc))return "minecraft:block";
+        return "";
+    }
+    private static Role inferStringRole(String path){
+        String lower=path==null?"":path.toLowerCase(Locale.ROOT);
+        if(lower.contains("out")||lower.contains("result")||lower.contains("offspring")||lower.contains("child")||lower.contains("target"))return Role.OUTPUT;
+        if(lower.contains("in")||lower.contains("parent")||lower.contains("source")||lower.contains("block")||lower.contains("entity"))return Role.INPUT;
+        return Role.PARAMETER;
+    }
 }

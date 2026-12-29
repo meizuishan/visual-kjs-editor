@@ -32,6 +32,12 @@ public final class ClientAuthoringVerification {
     private static void click(String text){var b=Minecraft.getInstance().screen.children().stream().filter(c->c instanceof Button v&&v.getMessage().getString().equals(text)).map(c->(Button)c).findFirst().orElseThrow(()->new AssertionError("Missing button "+text));check(b.active,"Button active: "+text);b.onPress();}
     @SuppressWarnings("unchecked") private static List<ChoiceScreen.Choice> choices()throws Exception{var f=ChoiceScreen.class.getDeclaredField("choices");f.setAccessible(true);return (List<ChoiceScreen.Choice>)f.get(Minecraft.getInstance().screen);}
     private static void selectItem(String id)throws Exception{call("selectItem",new Class[]{EditorProject.ItemDraft.class},EditorRuntime.state().applied.items.get(id));}
+    private static String preview()throws Exception{
+        var view=Minecraft.getInstance().screen;
+        check(view instanceof dev.kubejseditor.client.TextScreen,"Read-only generated script page");
+        var content=view.getClass().getDeclaredField("content");content.setAccessible(true);
+        return (String)content.get(view);
+    }
     private static void capture(String name){shot=name;shotDelay=8;}
     private static boolean exists(String id){return BuiltInRegistries.ITEM.containsKey(ResourceLocation.parse(id));}
     private static void clear()throws Exception{set("recipe",null);set("item",null);set("dirty",false);for(var op:new ArrayList<>(EditorRuntime.operations()))EditorRuntime.cancel(op);frame();}
@@ -55,10 +61,15 @@ public final class ClientAuthoringVerification {
                 case 5 -> {
                     var good=new EditorProject.RecipeDraft("authoring:good",RecipeAdapters.get("minecraft:smelting").newRecipe());EditorRuntime.project().recipes.put(good.id,good);
                     var bad=new EditorProject.RecipeDraft("authoring:bad",RecipeAdapters.get("create:cutting").newRecipe());while(bad.data.getAsJsonArray("results").size()<6)bad.data.getAsJsonArray("results").add(RecipeAdapters.parse("{id:'minecraft:iron_nugget'}"));EditorRuntime.project().recipes.put(bad.id,bad);
-                    call("selectRecipe",new Class[]{EditorProject.RecipeDraft.class,boolean.class},bad,false);click("查看代码");check((int)get("tab")==3&&((String)call("reviewText",new Class[]{})).contains("原始数据"),"Invalid record remains inspectable in unified code page");check(screen.children().stream().noneMatch(c->c instanceof Button b&&b.getMessage().getString().equals("查看详情")),"No duplicate details entry");capture("code-invalid");
+                    call("selectRecipe",new Class[]{EditorProject.RecipeDraft.class,boolean.class},bad,false);click("查看代码");check(!preview().contains("原始数据")&&!preview().contains("schemaVersion"),"Invalid records never disclose raw data");check(mc.screen.children().stream().noneMatch(c->c instanceof Button b&&b.getMessage().getString().equals("查看详情")),"No duplicate details entry");capture("code-invalid");
                 }
-                case 6 -> {click("检查结果");check(((String)call("reviewText",new Class[]{})).contains("6"),"Checks identify the six-output recipe");click("文件差异");check(((String)call("reviewText",new Class[]{})).contains("修正"),"Diff explains validation block without hiding code");click("代码");set("codeIndex",0);frame();check(((String)call("reviewText",new Class[]{})).contains("event.custom"),"Valid record has generated code despite another invalid draft");mc.options.guiScale().set(3);mc.resizeDisplay();capture("code-scale3");}
-                case 7 -> {check(WorkspaceJeiPlugin.runtime.getIngredientListOverlay().isListDisplayed(),"JEI remains visible on unified page");mc.options.guiScale().set(2);mc.resizeDisplay();set("tab",0);clear();
+            case 6 -> {
+                click("返回");
+                call("selectRecipe",new Class[]{EditorProject.RecipeDraft.class,boolean.class},EditorRuntime.project().recipes.get("authoring:good"),false);
+                click("查看代码");check(preview().contains("event.custom"),"Valid recipe preview works despite unrelated invalid records");
+                mc.options.guiScale().set(3);mc.resizeDisplay();capture("code-scale3");
+            }
+                case 7 -> {click("返回");mc.options.guiScale().set(2);mc.resizeDisplay();set("tab",0);clear();
                     for(String kind:List.of("basic","block","food")){var item=new EditorProject.ItemDraft();ItemKinds.initialize(item,kind);item.id=kind.equals("block")?BLOCK:kind.equals("food")?KEEP:ITEM;item.name="删除验证"+kind;item.tooltip.add("确认删除测试");EditorRuntime.project().items.put(item.id,item);
                         if(!kind.equals("food"))EditorResources.stageTexture(root(),EditorRuntime.project(),item,Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB2kAAAAASUVORK5CYII="));}
                     EditorRuntime.saveDraft();check(EditorRuntime.validationIssues().isEmpty(),"Registration fixtures validate");var review=EditorRuntime.review();check(review.restartRequired(),"Registration requires restart");EditorRuntime.apply(review);check(EditorRuntime.locked(),"Startup transaction locks repeat submission");finish(1);return;}
@@ -75,7 +86,7 @@ public final class ClientAuthoringVerification {
                 case 50 -> {check(!exists(ITEM)&&!exists(BLOCK)&&exists(KEEP),"Both deleted registrations stay absent; keep item survives");check(!EditorRuntime.state().applied.items.containsKey(ITEM)&&!EditorRuntime.state().applied.items.containsKey(BLOCK),"Completed deletions do not create modification records");check(EditorRuntime.state().activation==null&&EditorRuntime.project().recipes.containsKey(PENDING),"Final activation verifies absence and preserves pending work");check(EditorRuntime.state().applied.items.get(KEEP).register,"Remaining registration retains generator ownership");finish(4);return;}
                 case 60 -> {
                     String before=ProjectStore.JSON.toJson(EditorRuntime.project());var oak=EditorRuntime.recipes().stream().filter(r->r.id().equals("minecraft:oak_button")).findFirst().orElseThrow();
-                    call("selectLoaded",new Class[]{EditorRuntime.Loaded.class},oak);click("查看代码");check(((String)call("reviewText",new Class[]{})).contains("minecraft:oak_button"),"An unmodified loaded recipe is inspectable");check(before.equals(ProjectStore.JSON.toJson(EditorRuntime.project())),"Inspecting loaded recipe creates no pending operation");clear();
+                    call("selectLoaded",new Class[]{EditorRuntime.Loaded.class},oak);click("查看代码");check(preview().contains("minecraft:oak_button"),"An unmodified loaded recipe is inspectable");check(before.equals(ProjectStore.JSON.toJson(EditorRuntime.project())),"Inspecting loaded recipe creates no pending operation");click("返回");clear();
                     for(String id:List.of("minecraft:oak_button","minecraft:stone_button","authoring:added")){var draft=new EditorProject.RecipeDraft(id,RecipeAdapters.parse("{type:'minecraft:crafting_shapeless',ingredients:[{item:'minecraft:iron_ingot'}],result:{id:'minecraft:oak_button'}}"));draft.operation=id.equals("minecraft:stone_button")?"remove":id.equals("authoring:added")?"add":"replace";draft.origin=id.equals("authoring:added")?"add":"existing";EditorRuntime.project().recipes.put(id,draft);}
                     EditorRuntime.saveDraft();var review=EditorRuntime.review();check(!review.restartRequired(),"Recipe confirmation fixtures require only reload");EditorRuntime.apply(review);result=null;EditorRuntime.reloadResult(false,r->result=r);
                 }

@@ -36,17 +36,14 @@ public final class LootTableScreen extends LootVisualScreen {
     }
     @Override protected void init() {
         super.init(); cells.clear(); int content = contentWidth();
-        var search = addRenderableWidget(new EditBox(font, 16, 34, content-32, 20, Component.literal("搜索物品或字段")));
+        var search = addRenderableWidget(new EditBox(font, 16, 34, content-32, 20, Component.literal("搜索物品")));
         search.setValue(query); search.setResponder(text -> { query = text; rowOffset = 0; rebuildWidgets(); });
         if (!query.isEmpty()) setInitialFocus(search);
-        int control = (content-44)/4;
+        int control = (content-36)/2;
         button("新增掉落", 16, 60, control, () -> edit(null));
         addTarget = new Rect2i(16, 60, control, 20);
         button("背包取样", 20+control, 60, control, this::openInventory);
-        button("编辑 JSON", 24+control*2, 60, control, () -> minecraft.setScreen(new CompatValueScreen(this,
-            "完整掉落表 JSON", ProjectStore.JSON.toJson(draft.data), text -> stage(dev.kubejseditor.script.ValueDocument.parse(text).getAsJsonObject()))));
-        button("字段补丁", 28+control*3, 60, control, () -> minecraft.setScreen(new FieldPatchScreen(this, draft.data, this::stage)));
-        var entries = LootEntries.items(draft.data).stream().filter(e -> (e.item()+e.path()).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))).toList();
+        var entries = LootEntries.items(draft.data).stream().filter(e -> (e.item()+CompatLabels.resource(e.item(),"minecraft:item")).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))).toList();
         int columns = Math.max(1, (content-24)/200), cardWidth = (content-32-(columns-1)*8)/columns;
         int rows = Math.max(1, (height-160)/64), totalRows = (entries.size()+1+columns-1)/columns;
         maximumOffset = Math.max(0, totalRows-rows); rowOffset = Math.min(rowOffset, maximumOffset);
@@ -57,7 +54,6 @@ public final class LootTableScreen extends LootVisualScreen {
             if (entry != null) button("×", x+cardWidth-24, y+3, 20, () -> stage(LootEntries.remove(draft.data, entry.path())));
         }
         button("一键应用", 16, height-30, 90, this::apply);
-        button("导出数据包", 110, height-30, 96, () -> minecraft.setScreen(new DatapackExportScreen(this, draft)));
         button("返回", content-78, height-30, 62, this::onClose);
     }
     public void stage(JsonObject next) {
@@ -93,7 +89,7 @@ public final class LootTableScreen extends LootVisualScreen {
     private void apply() throws java.io.IOException {
         var review = EditorRuntime.review(); EditorRuntime.apply(review);
         if (review.restartRequired()) { status = "同批包含启动期修改，请重启生效"; return; }
-        EditorRuntime.reloadResult(review.resourcesChanged(), result -> { status = result.message(); rebuildWidgets(); });
+        EditorRuntime.reloadResult(review.resourcesChanged(), result -> { status = result.success() ? "掉落修改已生效" : "未能应用，请检查掉落物和数量"; rebuildWidgets(); });
         status = "正在重载并核对掉落表";
     }
     @Override public boolean mouseClicked(double x, double y, int button) {

@@ -36,8 +36,6 @@ public final class WorkspaceJeiPlugin implements IModPlugin {
         };});
         registration.addGuiScreenHandler(JeiDisplayScreen.class,screen->{if(screen.width<2||screen.height<2)return null;int w=screen.width,h=screen.height;return new IGuiProperties(){public Class<JeiDisplayScreen> screenClass(){return JeiDisplayScreen.class;}public int guiLeft(){return 0;}public int guiTop(){return 0;}public int guiXSize(){return Math.max(280,w-112);}public int guiYSize(){return h;}public int screenWidth(){return w;}public int screenHeight(){return h;}};});
         registration.addGhostIngredientHandler(CompatibilityScreen.class,compatibilityGhostHandler());
-        registration.addGuiScreenHandler(FieldPatchScreen.class,screen->{int w=screen.width,h=screen.height;return new IGuiProperties(){public Class<FieldPatchScreen> screenClass(){return FieldPatchScreen.class;}public int guiLeft(){return 0;}public int guiTop(){return 0;}public int guiXSize(){return Math.max(280,w-112);}public int guiYSize(){return h;}public int screenWidth(){return w;}public int screenHeight(){return h;}};});
-        registration.addGhostIngredientHandler(FieldPatchScreen.class,patchGhostHandler());
         registerLootScreen(registration,LootTableScreen.class);
         registerLootScreen(registration,LootEntryScreen.class);
         registration.addGuiScreenHandler(WorkspaceScreen.class,screen->{

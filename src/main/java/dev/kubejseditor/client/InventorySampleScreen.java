@@ -16,7 +16,7 @@ public final class InventorySampleScreen extends Screen {
     @Override protected void init(){
         samples.clear();if(minecraft.player!=null)for(int i=0;i<minecraft.player.getInventory().getContainerSize();i++)samples.add(minecraft.player.getInventory().getItem(i).copy());
         cell=Math.max(18,Math.min(24,(height-92)/5));left=(width-cell*9)/2;top=34;
-        addRenderableWidget(Button.builder(Component.literal("使用选中样本"),b->{if(selected.isEmpty()){status="请先选择一个非空物品";return;}try{accepted.accept(selected.copy());if(minecraft.screen==this)minecraft.setScreen(parent);}catch(Exception error){status="错误："+error.getMessage();}}).bounds(width/2-140,height-30,136,20).build());
+        addRenderableWidget(Button.builder(Component.literal("使用选中样本"),b->{if(selected.isEmpty()){status="请先选择一个非空物品";return;}try{accepted.accept(selected.copy());if(minecraft.screen==this)minecraft.setScreen(parent);}catch(Exception error){status="请检查材料、数量和概率是否有效";}}).bounds(width/2-140,height-30,136,20).build());
         addRenderableWidget(Button.builder(Component.literal("取消"),b->onClose()).bounds(width/2+4,height-30,136,20).build());
     }
     public ItemStack sample(int index){return samples.get(index).copy();}

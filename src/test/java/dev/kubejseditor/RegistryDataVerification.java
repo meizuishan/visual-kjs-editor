@@ -43,7 +43,84 @@ public final class RegistryDataVerification {
         var desired=state.withoutRules(Set.of(draft.id),Set.of());check(!desired.recipes.containsKey(draft.id)&&desired.recipes.containsKey(normal.id),"Whole-batch revocation removes only selected native ownership");
         var root=Files.createTempDirectory("kubejs-editor-registry-");var files=new LinkedHashMap<String,byte[]>();files.put(target.path(),mixed.files().get(target.path()));var review=FileTransaction.review(root,files,true,false);var backup=FileTransaction.apply(review);check(Files.exists(root.resolve(target.path())),"Native overlay writes through the existing transaction boundary");FileTransaction.rollback(root,backup);check(!Files.exists(root.resolve(target.path())),"Rollback removes a newly created native overlay exactly");
         var mismatch=WorkspaceState.copy(project,EditorProject.class);mismatch.recipes.get(draft.id).registryTarget.entry="example:wrong";fails(mismatch::validateStructure,"Persisted target/key mismatch cannot redirect data writes");
+        extendedSources();
         return checks;
+    }
+    private static JsonObject json(byte[] bytes){return JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();}
+    private static void extendedSources()throws Exception{
+        var map=RegistryEntryTarget.forDataMap("minecraft:item","example:fuels","demo:one");
+        var custom=RegistryEntryTarget.forDatapackFile("demo","models/nested","demo:two/detail");
+        var brew=RegistryEntryTarget.forBrewing("demo:three");
+        for(var target:List.of(map,custom,brew)){
+            var parsed=RegistryEntryTarget.parse(target.id());
+            check(parsed.id().equals(target.id())&&parsed.path().equals(target.path())&&parsed.codecSource.equals(target.codecSource),"Extended identity and codec round trip");
+            check(parsed.reloadable(),"Extended channels support reload");
+        }
+        check(map.path().equals(RegistryEntryTarget.DATA+"example/data_maps/item/fuels.json"),"Data map path");
+        check(RegistryEntryTarget.forDataMap("example:chemical","test:other","demo:test").path().equals(RegistryEntryTarget.DATA+"test/data_maps/example/chemical/other.json"),"Custom registry map path");
+        check(custom.path().equals(RegistryEntryTarget.DATA+"demo/models/nested/two/detail.json"),"Custom file path");
+        check(brew.path().equals(RegistryEntryTarget.PACK+"/brewing-overrides.json"),"Brewing path");
+        for(String path:List.of("../bad","one//two",".","foo..bar","/bad","bad!")){
+            fails(()->RegistryEntryTarget.forDataMap("minecraft:item","test:"+path,"demo:one"),"Invalid map rejected");
+            fails(()->RegistryEntryTarget.forDatapackFile("demo",path,"demo:one"),"Invalid directory rejected");
+        }
+        fails(()->RegistryEntryTarget.forBrewing("demo:../bad"),"Invalid brewing ID rejected");
+        var p=new EditorProject();
+        check(dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.buildBytes(p)==null,"Empty project emits no overrides");
+        for(int n=1;n<=4;n++){
+            var t=RegistryEntryTarget.forDataMap("minecraft:item","example:fuels","demo:item"+n);
+            var d=new EditorProject.RecipeDraft(t.id(),t.document(new JsonPrimitive(n)));
+            d.registryTarget=t;d.operation=n==3?"remove":"replace";d.enabled=n!=4;
+            p.recipes.put(d.id,d);
+        }
+        var output=KjsGenerator.generate(p);
+        var grouped=json(output.files().get(map.path()));
+        check(!output.restartRequired()&&!grouped.get("replace").getAsBoolean(),"Merged maps preserve unrelated keys");
+        check(grouped.getAsJsonObject("values").equals(RecipeAdapters.parse("{'demo:item1':1,'demo:item2':2}")),"Map values unwrapped, disabled entries skipped");
+        check(grouped.getAsJsonArray("remove").equals(JsonParser.parseString("['demo:item3']")),"Removals share the same map");
+        check(dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.buildBytes(p)==null,"Map drafts do not enter RecipeManager");
+        var array=JsonParser.parseString("[1,2]");
+        var file=new EditorProject.RecipeDraft(custom.id(),custom.document(array));file.registryTarget=custom;p.recipes.put(file.id,file);
+        var brewing=new EditorProject.RecipeDraft(brew.id(),RecipeAdapters.parse("{type:'minecraft:brewing',input:{id:'demo:a'},ingredient:{item:'demo:b'},output:{id:'demo:c'}}"));
+        brewing.registryTarget=brew;brewing.operation="replace";brewing.source=brewing.data.deepCopy();brewing.data.getAsJsonObject("output").addProperty("id","demo:d");p.recipes.put(brewing.id,brewing);
+        for(String key:List.of("z","a","off")){
+            var d=new EditorProject.RecipeDraft("demo:"+key,RecipeAdapters.parse("{type:'demo:recipe',amount:123}"));
+            d.enabled=!key.equals("off");d.forceNative=true;d.operation=key.equals("z")?"replace":"add";p.recipes.put(d.id,d);
+        }
+        var files=KjsGenerator.generate(p).files();
+        check(JsonParser.parseString(new String(files.get(custom.path()),StandardCharsets.UTF_8)).equals(array),"Native array remains an array");
+        var rule=json(files.get(brew.path())).getAsJsonArray("overrides").get(0).getAsJsonObject();
+        check(rule.get("source").equals(brewing.source)&&rule.get("data").equals(brewing.data),"Brewing retains both snapshots");
+        var script=new String(files.get(WorkspaceState.GENERATED.getFirst()),StandardCharsets.UTF_8);
+        check(script.contains(",true);")&&script.contains(",false);"),"Raw recipes distinguish replacements from additions");
+        var entries=JsonParser.parseString(new String(dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.buildBytes(p),StandardCharsets.UTF_8)).getAsJsonArray();
+        check(entries.size()==2&&entries.get(0).getAsJsonObject().get("id").getAsString().equals("demo:a"),"Authoritative entries are sorted and filtered");
+        var z=entries.get(1).getAsJsonObject();
+        check(z.get("data").equals(p.recipes.get("demo:z").data)&&z.get("forceNative").getAsBoolean()&&z.get("operation").getAsString().equals("replace")&&z.get("loadConditionPolicy").getAsString().equals("preserve"),"Authoritative fields survive schema-2 defaults");
+        var state=new WorkspaceState();state.applied=p;
+        var remaining=state.withoutRules(Set.of("demo:a","demo:z",
+            RegistryEntryTarget.forDataMap("minecraft:item","example:fuels","demo:item1").id(),
+            RegistryEntryTarget.forDataMap("minecraft:item","example:fuels","demo:item2").id()),Set.of());
+        var onlyRemoval=json(KjsGenerator.generate(remaining).files().get(map.path()));
+        check(onlyRemoval.getAsJsonObject("values").isEmpty()&&onlyRemoval.getAsJsonArray("remove").size()==1,"Revoke retains removal-only DataMap with required values");
+        check(dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.buildBytes(remaining)==null,"Last enabled ordinary recipe revoked");
+        var paths=new LinkedHashMap<String,byte[]>();
+        paths.put(map.path(),files.get(map.path()));
+        paths.put(brew.path(),files.get(brew.path()));
+        paths.put(custom.path(),files.get(custom.path()));
+        paths.put(dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.FILE,dev.kubejseditor.runtime.AuthoritativeRecipeOverrides.buildBytes(p));
+        var root=Files.createTempDirectory("editor-extended-");
+        FileTransaction.apply(FileTransaction.review(root,paths,false,false));
+        var changes=new LinkedHashMap<String,byte[]>();paths.keySet().forEach(path->changes.put(path,null));
+        changes.put(map.path(),WorkspaceState.bytes(onlyRemoval));
+        var backup=FileTransaction.apply(FileTransaction.review(root,changes,false,false));
+        check(!Files.exists(root.resolve(brew.path()))&&json(Files.readAllBytes(root.resolve(map.path()))).equals(onlyRemoval),"Grouped deletion and partial revoke share one transaction");
+        FileTransaction.rollback(root,backup);
+        for(var entry:paths.entrySet())check(Arrays.equals(Files.readAllBytes(root.resolve(entry.getKey())),entry.getValue()),"Rollback restores "+entry.getKey());
+        class PrivateWrapper {private final Object delegate;PrivateWrapper(Object v){delegate=v;}}
+        var sentinel=new Object();
+        var wrapper=new PrivateWrapper(sentinel);
+        check(dev.kubejseditor.recipe.compat.PublicObjectGraph.scan(wrapper,c->false).contains(sentinel)&&wrapper.delegate==sentinel,"Read private wrapper without mutation");
     }
     private RegistryDataVerification(){}
 }

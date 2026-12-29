@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "priority": 2000,
+  "mixinPriority": 2000,
+  "package": "dev.kubejseditor.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["RecipeManagerAccessor", "ReloadableServerResourcesMixin", "PotionBrewingMixin"],
+  "injectors": {"defaultRequire": 1}
+}

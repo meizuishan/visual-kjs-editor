@@ -8,6 +8,20 @@ import java.util.*;
 
 /** Global machine settings use the existing validated config transaction, never recipe JSON. */
 public final class CompatConfigScreen {
-    public static void open(Screen parent,String mod){var choices=new ArrayList<ChoiceScreen.Choice>();for(var entry:CreateConfigs.forMod(mod))choices.add(new ChoiceScreen.Choice(ConfigLabels.choice(entry),()->{if(!entry.editable()){Minecraft.getInstance().setScreen(new TextScreen(parent,"配置类型暂不可编辑",ConfigLabels.description(entry)));return;}Minecraft.getInstance().setScreen(new CompatValueScreen(parent,"全局机器配置 · "+ConfigLabels.name(entry)+"（需重启）",entry.text(entry.current()),text->{EditorRuntime.requireEditable();CreateConfigs.queue(entry,text);try{EditorRuntime.saveDraft();}catch(Exception e){throw new IllegalStateException(e);}}));},ConfigLabels.description(entry)));Minecraft.getInstance().setScreen(choices.isEmpty()?new TextScreen(parent,"模组配置","此模组没有已加载且可公开读取的 ModConfigSpec；展示数值不代表可写入的配方字段。"):new ChoiceScreen(parent,"全局机器配置（加入待办后回工作区应用；需重启）",choices));}
+    static boolean available(String mod){
+        return CreateConfigs.forMod(mod).stream().anyMatch(entry->entry.editable());
+    }
+    public static void open(Screen parent,String mod){
+        var choices=new ArrayList<ChoiceScreen.Choice>();
+        for(var entry:CreateConfigs.forMod(mod))if(entry.editable()){
+            choices.add(new ChoiceScreen.Choice(ConfigLabels.choice(entry),()->Minecraft.getInstance().setScreen(
+                new SimpleInputScreen(parent,ConfigLabels.name(entry)+"（重启后生效）",entry.text(entry.current()),text->{
+                    EditorRuntime.requireEditable();
+                    CreateConfigs.queue(entry,text);
+                    try{EditorRuntime.saveDraft();}catch(Exception e){throw new IllegalStateException(e);}
+                }))));
+        }
+        Minecraft.getInstance().setScreen(new ChoiceScreen(parent,"修改机器设置（应用后需重启游戏）",choices));
+    }
     private CompatConfigScreen(){}
 }

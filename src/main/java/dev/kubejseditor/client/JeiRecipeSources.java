@@ -24,7 +24,7 @@ public final class JeiRecipeSources {
     static List<RecipeHolder<?>> byPath(String path){return path==null?List.of():paths.getOrDefault(path,List.of());}
     public static void register(SourceProvider provider){providers.add(Objects.requireNonNull(provider));cache.clear();}
     public static void associate(IRecipeLayoutDrawable<?> layout,String id){cache.put(layout.getRecipe(),new Source(ResourceLocation.parse(id),null,List.of(),"用户手动选择的实际数据源；修改作用于该来源的全部使用者。"));}
-    public static void clear(){cache.clear();identities.clear();paths.clear();lastManager=null;GenericRecipeSources.clear();}
+    public static void clear(){cache.clear();identities.clear();paths.clear();lastManager=null;GenericRecipeSources.clear();DerivedRecipeSources.clear();}
     public static <T> Source resolve(IRecipeLayoutDrawable<T> layout){
         var mc=Minecraft.getInstance();if(mc.level==null)return new Source(null,"世界尚未加载");
         var manager=mc.hasSingleplayerServer()?mc.getSingleplayerServer().getRecipeManager():mc.level.getRecipeManager();
@@ -39,7 +39,7 @@ public final class JeiRecipeSources {
         try{var method=IRecipeLayoutDrawable.class.getMethod("getSourceRecipeIds");Object value=method.invoke(layout);if(value instanceof Collection<?> list)for(Object id:list)if(id instanceof ResourceLocation location)ids.add(location);}catch(NoSuchMethodException ignored){}catch(ReflectiveOperationException|LinkageError ignored){}
         if(ids.isEmpty())try{var legacy=layout.getRecipeCategory().getRegistryName(layout.getRecipe());if(legacy!=null)ids.add(legacy);}catch(RuntimeException ignored){}
         if(ids.size()==1&&manager.byKey(ids.getFirst()).isPresent())return new Source(ids.getFirst(),null);
-        if(ids.size()>1)return new Source(null,"JEI 展示对应多个来源，请确认要编辑的原生配方",ids.stream().filter(id->manager.byKey(id).isPresent()).toList());
+        if(ids.size()>1&&ids.stream().anyMatch(id->manager.byKey(id).isPresent()))return new Source(null,"JEI 展示对应多个来源，请确认要编辑的原生配方",ids.stream().filter(id->manager.byKey(id).isPresent()).toList());
         Source deferred=null;for(var provider:providers)try{var found=provider.resolve(layout,manager);if(found!=null){var verified=checked(found,manager);if(verified.id()!=null)return verified;deferred=verified;}}catch(RuntimeException error){CompatDiagnostics.failure("source-provider",layout.getRecipeCategory().getRecipeType().getUid().toString(),error);}
         var converted=ConvertedRecipeSources.resolve(layout,manager);if(converted!=null)return checked(converted,manager);
         if(deferred!=null&&!deferred.candidates().isEmpty())return deferred;
@@ -48,9 +48,15 @@ public final class JeiRecipeSources {
         var altar=altar(layout.getRecipe(),manager);if(altar!=null)return altar;
         var infusion=infusion(layout.getRecipe(),manager);if(infusion!=null)return infusion;
         var publicIds=PublicRecipeIdentifiers.candidates(layout.getRecipe(),manager);
-        if(publicIds.size()==1&&PublicRecipeIdentifiers.verified(layout.getRecipe(),publicIds.getFirst(),manager))return new Source(publicIds.getFirst(),null);
-        if(!publicIds.isEmpty())return new Source(null,"展示对象公开了实际存在的配方 ID；请核对并确认原生来源，修改可能影响共享此来源的其他设备",publicIds);
-        return new Source(null,!dev.kubejseditor.runtime.RegistryDataSources.failure().isBlank()?dev.kubejseditor.runtime.RegistryDataSources.failure():ids.isEmpty()?"JEI 展示没有公开的原生配方来源；当前可查看材料与展示参数":"展示 ID 不在原生 RecipeManager 中，且未识别到可验证的来源转换："+ids.getFirst());
+        if(publicIds.size()==1&&PublicRecipeIdentifiers.verified(layout.getRecipe(),publicIds.getFirst(),manager,layout))return new Source(publicIds.getFirst(),null);
+        var verifiedPublic=publicIds.stream().filter(id->PublicRecipeIdentifiers.verified(layout.getRecipe(),id,manager,layout)).toList();
+        if(verifiedPublic.size()==1)return new Source(verifiedPublic.getFirst(),null);
+        if(!publicIds.isEmpty())return new Source(null,"找到可能对应的原生配方，请确认要编辑的那一条",publicIds);
+        var extended=ExtendedRecipeSources.resolve(layout,manager);
+        if(extended!=null)return extended;
+        var derived=DerivedRecipeSources.resolve(layout,ids,manager);
+        if(derived!=null)return checked(derived,manager);
+        return new Source(null,!dev.kubejseditor.runtime.RegistryDataSources.failure().isBlank()?dev.kubejseditor.runtime.RegistryDataSources.failure():ids.isEmpty()?"此条目属于模组内置机制或展示说明，没有对应的可修改配方数据":"此展示由模组动态生成，没有可直接修改的原生配方数据");
     }
     private static Source checked(Source source,net.minecraft.world.item.crafting.RecipeManager manager){if(source.id!=null&&manager.byKey(source.id).isEmpty())return new Source(null,"来源扩展返回了不存在的配方 ID");return new Source(source.id,source.reason,source.candidates.stream().filter(id->manager.byKey(id).isPresent()).toList(),source.notice);}
     /** This wrapper discards ID/entity/tag provenance, so even a single candidate needs confirmation. */
@@ -81,6 +87,6 @@ public final class JeiRecipeSources {
         if(layout.getRecipeCategory().getRecipeType().getUid().getNamespace().equals("forbidden_arcanus"))reason+="\n仪式可通过原生数据包注册表编辑，不要求 forbidden_arcanus_js。若仍无法定位，请核对注册表内容和公开数据 Codec。";
         return reason+"\n\nJEI 分类："+layout.getRecipeCategory().getRecipeType().getUid()+"\n"+layout.getRecipeCategory().getTitle().getString()+"\n\n简单适配需要唯一的实际配方来源；JEI 燃料、动态计算或多来源展示需专用接口。";
     }
-    public static String title(IRecipeLayoutDrawable<?> layout){return layout.getRecipeSlotsView().getSlotViews().stream().filter(s->s.getRole()==RecipeIngredientRole.OUTPUT).flatMap(s->s.getAllIngredients()).map(v->{Object value=v.getIngredient();return value instanceof net.minecraft.world.item.ItemStack item?item.getHoverName().getString():value instanceof FluidStack fluid?fluid.getHoverName().getString():String.valueOf(value);}).distinct().limit(4).collect(java.util.stream.Collectors.joining(" / "));}
+    public static String title(IRecipeLayoutDrawable<?> layout){return layout.getRecipeSlotsView().getSlotViews().stream().filter(s->s.getRole()==RecipeIngredientRole.OUTPUT).flatMap(s->s.getAllIngredients()).map(v->{Object value=v.getIngredient();return value instanceof net.minecraft.world.item.ItemStack item?item.getHoverName().getString():value instanceof FluidStack fluid?fluid.getHoverName().getString():"特殊材料";}).distinct().limit(4).collect(java.util.stream.Collectors.joining(" / "));}
     private JeiRecipeSources(){}
 }

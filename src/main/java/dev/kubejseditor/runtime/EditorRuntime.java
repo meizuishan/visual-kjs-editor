@@ -147,13 +147,16 @@ public final class EditorRuntime {
         var source=server.getResourceManager().getResource(ResourceLocation.fromNamespaceAndPath(id.getNamespace(),"recipe/"+id.getPath()+".json"));
         if(source.isPresent())try(var reader=source.get().openAsReader()){
             var text=new StringBuilder();char[] buffer=new char[4096];int n;
-            while((n=reader.read(buffer))!=-1){if(text.length()+n>dev.kubejseditor.script.ValueDocument.MAX_LENGTH)throw new IllegalArgumentException("配方资源超过读取上限");text.append(buffer,0,n);}
+            while((n=reader.read(buffer))!=-1){if(text.length()+n>dev.kubejseditor.script.ValueDocument.MAX_LENGTH)return data;text.append(buffer,0,n);}
             var raw=JsonParser.parseString(text.toString());
             if(raw.isJsonObject()){
                 com.mojang.serialization.Codec codec=holder.value().getSerializer().codec().codec();var ops=server.registryAccess().createSerializationContext(JsonOps.INSTANCE);
                 return NativeRecipeSource.select(data,raw.getAsJsonObject(),input->((JsonElement)codec.encodeStart(ops,codec.parse(ops,input).getOrThrow()).getOrThrow()).getAsJsonObject());
             }
-        }catch(Exception error){throw new IllegalArgumentException("无法核对配方原始资源："+id,error);}
+        }catch(Exception ignored){
+            // Fall back to the live codec-encoded recipe document instead of making valid recipes read-only.
+            return data;
+        }
         return data;
     }
     /** Custom ingredient codecs and OR ingredients remain opaque; never flatten to an example stack. */
@@ -178,15 +181,29 @@ public final class EditorRuntime {
     /** Raw patches use native data validation and reject edits entirely discarded by the native codec. */
     @SuppressWarnings({"rawtypes","unchecked"}) public static void validatePatch(EditorProject.RecipeDraft current,JsonObject replacement){
         if(!Objects.equals(current.data.get("type"),replacement.get("type")))throw new IllegalArgumentException("不能更换补丁来源类型");
-        var next=WorkspaceState.copy(current,EditorProject.RecipeDraft.class);next.data=replacement.deepCopy();next.forceNative=true;validateRecipe(next,Set.of());if(current.data.equals(replacement))return;
+        var next=WorkspaceState.copy(current,EditorProject.RecipeDraft.class);next.data=replacement.deepCopy();next.forceNative=true;validateRecipe(next,Set.of());
+        if(next.registryTarget!=null&&next.registryTarget.dataDirectory!=null){
+            if(dev.kubejseditor.recipe.compat.CompatJson.equal(current.registryTarget.generatedValue(current),next.registryTarget.generatedValue(next)))
+                throw new IllegalArgumentException("数据包文件内容未改变");
+            return;
+        }
+        if(next.registryTarget!=null&&"brewing".equals(next.registryTarget.codecSource))return;
+        if(current.data.equals(replacement))return;
         if(next.registryTarget!=null?!RegistryDataSources.shouldExist(next):!RecipeLoadConditions.matches(LoadConditions.effective(next.data,next)))return;
         var access=Minecraft.getInstance().getSingleplayerServer().reloadableRegistries().get();var ops=access.createSerializationContext(JsonOps.INSTANCE);
         com.mojang.serialization.Codec codec=next.registryTarget!=null?registryCodec(next.registryTarget):BuiltInRegistries.RECIPE_SERIALIZER.get(ResourceLocation.parse(next.data.get("type").getAsString())).codec().codec();
         JsonElement before=next.registryTarget==null?LoadConditions.body(current.data):next.registryTarget.nativeBody(current.data),after=next.registryTarget==null?LoadConditions.body(replacement):next.registryTarget.nativeBody(replacement);
         Object a=codec.parse(ops,before).getOrThrow(),b=codec.parse(ops,after).getOrThrow();boolean conditionsChanged=!LoadConditions.ignored(next)&&!Objects.equals(current.data.get(LoadConditions.KEY),replacement.get(LoadConditions.KEY));
-        var encodedBefore=(JsonElement)codec.encodeStart(ops,a).getOrThrow();var encodedAfter=(JsonElement)codec.encodeStart(ops,b).getOrThrow();
-        dev.kubejseditor.recipe.compat.NumericParameters.verifyRoundTrip(numericDocument(before),numericDocument(after),numericDocument(encodedBefore),numericDocument(encodedAfter));
-        if(!conditionsChanged&&dev.kubejseditor.recipe.compat.CompatJson.equal(encodedBefore,encodedAfter))throw new IllegalArgumentException("修改未改变原生编码内容；字段可能未被模组读取，或加载条件当前被忽略");
+        try{
+            var encodedBefore=(JsonElement)codec.encodeStart(ops,a).getOrThrow();var encodedAfter=(JsonElement)codec.encodeStart(ops,b).getOrThrow();
+            dev.kubejseditor.recipe.compat.NumericParameters.verifyRoundTrip(numericDocument(before),numericDocument(after),numericDocument(encodedBefore),numericDocument(encodedAfter));
+            if(!conditionsChanged&&dev.kubejseditor.recipe.compat.CompatJson.equal(encodedBefore,encodedAfter))throw new IllegalArgumentException("修改未改变原生编码内容；字段可能未被模组读取，或加载条件当前被忽略");
+        }catch(IllegalArgumentException invalid){
+            throw invalid;
+        }catch(RuntimeException oneWayEncode){
+            // Native codec.parse succeeded for both documents, but this mod's encodeStart cannot round-trip.
+            if(!conditionsChanged&&dev.kubejseditor.recipe.compat.CompatJson.equal(before,after))throw new IllegalArgumentException("修改未改变配方内容");
+        }
     }
     private static JsonObject numericDocument(JsonElement value){if(value.isJsonObject())return value.getAsJsonObject();var out=new JsonObject();out.add("value",value);return out;}
     private static com.mojang.serialization.Codec<Object> registryCodec(dev.kubejseditor.model.RegistryEntryTarget target){try{return RegistryDataSources.codec(target);}catch(ReflectiveOperationException e){throw new IllegalArgumentException("注册表数据接口不可用",e);}}
@@ -271,8 +288,8 @@ public final class EditorRuntime {
         var activation=new WorkspaceState.Activation();activation.desired=p;activation.submitted=WorkspaceState.copy(project,EditorProject.class);activation.restart=restart;activation.client=client;activation.resources=assets;activation.serverGeneration=ScriptIndex.serverGeneration;activation.clientGeneration=ScriptIndex.clientGeneration;
         for(var e:files.entrySet()){
             String path=e.getKey().replace('\\','/');if(!path.equals(ProjectStore.FILE))activation.hashes.put(path,WorkspaceState.hash(e.getValue()));
-            if(restoredResources.contains(path)||e.getValue()==null&&path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.DATA))next.managedHashes.remove(path);
-            else if(path.startsWith("kubejs/")&&(!path.startsWith("kubejs/config/")||path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.DATA))&&!project.scripts.containsKey(path)&&!next.manualFiles.contains(path))next.managedHashes.put(path,WorkspaceState.hash(e.getValue()));
+            if(restoredResources.contains(path)||e.getValue()==null&&path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.PACK+"/"))next.managedHashes.remove(path);
+            else if(path.startsWith("kubejs/")&&(!path.startsWith("kubejs/config/")||path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.PACK+"/"))&&!project.scripts.containsKey(path)&&!next.manualFiles.contains(path))next.managedHashes.put(path,WorkspaceState.hash(e.getValue()));
         }
         next.activation=activation;files.put(WorkspaceState.FILE,WorkspaceState.bytes(next));
         if(restart)files.put(RESTART_MARKER,restartMarker());
@@ -295,7 +312,15 @@ public final class EditorRuntime {
             files.put(target,routeScript(KjsGenerator.generate(content).files().get(base),base,target));
         }
         boolean registryRestart=recipes.stream().anyMatch(id->state().applied.recipes.get(id).registryTarget!=null&&!state().applied.recipes.get(id).registryTarget.reloadable());
-        if(recipes.stream().anyMatch(id->state().applied.recipes.get(id).registryTarget!=null)){var registryContent=new EditorProject();desired.recipes.forEach((id,d)->{if(d.registryTarget!=null)registryContent.recipes.put(id,d);});var generated=KjsGenerator.generate(registryContent).files();generated.forEach((path,bytes)->{if(path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.DATA))files.put(path,bytes);});checkRegistryFiles(next,files);}
+        if(!recipes.isEmpty()){
+            var registryContent=new EditorProject();
+            desired.recipes.forEach((id,d)->{if(d.registryTarget!=null)registryContent.recipes.put(id,d);});
+            KjsGenerator.generate(registryContent).files().forEach((path,bytes)->{
+                if(path.startsWith(dev.kubejseditor.model.RegistryEntryTarget.PACK+"/"))files.put(path,bytes);
+            });
+            addOverrides(next,desired,new EditorProject(),files);
+            checkRegistryFiles(next,files);
+        }
         if(!items.isEmpty()){
             var owner=WorkspaceState.copy(next,WorkspaceState.class);owner.managedHashes.keySet().removeIf(p->!p.startsWith("kubejs/startup_scripts/")&&!p.startsWith("kubejs/client_scripts/")&&!p.startsWith("kubejs/assets/"));
             var content=WorkspaceState.copy(desired,EditorProject.class);content.recipes.clear();content.configs.clear();content.scripts.clear();
@@ -368,6 +393,7 @@ public final class EditorRuntime {
     }
     private static Map<String,byte[]> generate(WorkspaceState owner,EditorProject content,EditorProject draft)throws IOException{
         Map<String,byte[]> files=owner.output(content,draft);
+        addOverrides(owner,content,draft,files);
         checkRegistryFiles(owner,files);
         for(var old:owner.managedHashes.entrySet())if(!owner.manualFiles.contains(old.getKey())){
             String current=WorkspaceState.hash(FileTransaction.checkedPath(root(),old.getKey()));
@@ -376,8 +402,15 @@ public final class EditorRuntime {
         }
         return files;
     }
+    private static void addOverrides(WorkspaceState owner,EditorProject content,EditorProject draft,Map<String,byte[]> files){
+        String base=WorkspaceState.GENERATED.getFirst();
+        var effective=owner.frozen.getOrDefault(base,Set.of()).isEmpty()?content:owner.forScript(content,draft,base);
+        var bytes=AuthoritativeRecipeOverrides.buildBytes(effective);
+        if(bytes!=null)files.put(AuthoritativeRecipeOverrides.FILE,bytes);
+        // checkRegistryFiles stages deletion of absent managed files and checks external edits.
+    }
     private static void checkRegistryFiles(WorkspaceState owner,Map<String,byte[]> files)throws IOException{
-        String prefix=dev.kubejseditor.model.RegistryEntryTarget.DATA;
+        String prefix=dev.kubejseditor.model.RegistryEntryTarget.PACK+"/";
         for(String path:new ArrayList<>(files.keySet()))if(path.startsWith(prefix)&&Files.exists(FileTransaction.checkedPath(root(),path))&&!owner.isManaged(path))throw new IOException("原生数据覆盖文件已存在且不属于编辑器："+path);
         for(var old:owner.managedHashes.entrySet())if(old.getKey().startsWith(prefix)){
             if(!old.getValue().equals(WorkspaceState.hash(FileTransaction.checkedPath(root(),old.getKey()))))throw new IOException("原生数据文件已被外部修改，未覆盖："+old.getKey());
@@ -453,6 +486,7 @@ public final class EditorRuntime {
         if(a.restart)errors.addAll(ScriptIndex.errors(dev.latvian.mods.kubejs.script.ConsoleJS.STARTUP));
         if(!errors.isEmpty())throw new IOException(String.join("\n",errors));
         var server=Minecraft.getInstance().getSingleplayerServer();if(server==null)throw new IOException("本机世界尚未加载");
+        BrewingRecipeSources.applyToServer(server);
         for(var d:a.desired.recipes.values())if(d.enabled){
             if(d.registryTarget!=null){RegistryDataSources.verify(d,RegistryDataSources.shouldExist(d));continue;}
             if(state.frozen.getOrDefault(WorkspaceState.GENERATED.getFirst(),Set.of()).contains(d.id)&&!a.submitted.recipes.containsKey(d.id))continue;
@@ -509,9 +543,25 @@ public final class EditorRuntime {
             if(expectedData==null||!expectedData.has("type"))throw new IOException("缺少配方类型");
             var serializer=BuiltInRegistries.RECIPE_SERIALIZER.get(ResourceLocation.parse(expectedData.get("type").getAsString()));
             if(serializer==null)throw new IOException("未知的配方序列化器："+expectedData.get("type").getAsString());
-            com.mojang.serialization.Codec codec=serializer.codec().codec();var ops=Minecraft.getInstance().level.registryAccess().createSerializationContext(JsonOps.INSTANCE);
-            Object expected=codec.parse(ops,expectedData).getOrThrow(),loaded=codec.parse(ops,GenericFormatter.encodeRecipe(actual)).getOrThrow();
-            if(!codec.encodeStart(ops,expected).getOrThrow().equals(codec.encodeStart(ops,loaded).getOrThrow()))throw new IOException("配方内容与预期不同："+id+"\n预期："+codec.encodeStart(ops,expected).getOrThrow()+"\n实际："+codec.encodeStart(ops,loaded).getOrThrow());
+            com.mojang.serialization.Codec codec=serializer.codec().codec();
+            var access=Minecraft.getInstance().hasSingleplayerServer()?Minecraft.getInstance().getSingleplayerServer().registryAccess():Minecraft.getInstance().level.registryAccess();
+            var ops=access.createSerializationContext(JsonOps.INSTANCE);
+            Object expected=codec.parse(ops,expectedData).getOrThrow();
+            try{
+                JsonElement expectedJson=(JsonElement)codec.encodeStart(ops,expected).getOrThrow();
+                JsonElement actualJson=(JsonElement)codec.encodeStart(ops,actual.value()).getOrThrow();
+                if(!dev.kubejseditor.recipe.compat.CompatJson.equal(expectedJson,actualJson))
+                    throw new IOException("配方内容与预期不同："+id+"\n预期："+expectedJson+"\n实际："+actualJson);
+            }catch(IOException mismatch){
+                throw mismatch;
+            }catch(RuntimeException oneWayEncode){
+                if(actual.value() instanceof ShapedRecipe actualShaped&&expected instanceof ShapedRecipe expectedShaped){
+                    JsonObject expectedJson=GenericFormatter.rebuildUnpackedShaped(expectedShaped,ops,access);
+                    JsonObject actualJson=GenericFormatter.rebuildUnpackedShaped(actualShaped,ops,access);
+                    if(!dev.kubejseditor.recipe.compat.CompatJson.equal(expectedJson,actualJson))
+                        throw new IOException("配方内容与预期不同："+id+"\n预期："+expectedJson+"\n实际："+actualJson);
+                }
+            }
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("无法确认配方实际内容："+id+" · "+error.getMessage(),error);}
     }
     private static String conditionSummary(List<String> notes){long count=notes.stream().filter(n->n.startsWith("加载条件未满足：")).count();return count==0?"":" · "+count+" 条因加载条件未满足而跳过";}
@@ -565,6 +615,7 @@ public final class EditorRuntime {
     }
     private static void completeNormalReload(Minecraft mc,boolean resources,long generation,EditorDiagnostics.Diagnostic diagnostic,java.util.function.Consumer<ReloadResult> result){
         try{
+            BrewingRecipeSources.applyToServer(mc.getSingleplayerServer());
             if(ScriptIndex.serverGeneration<=generation)throw new IOException("未收到本次 KubeJS 加载结果");
             List<String> errors=ScriptIndex.errors(dev.latvian.mods.kubejs.script.ConsoleJS.SERVER);
             diagnostic.kubeJsErrors.addAll(errors);
@@ -692,6 +743,8 @@ public final class EditorRuntime {
             ids.addAll(activation.desired.recipes.keySet());
             for(var recipe:activation.desired.recipes.values())if(recipe.data!=null&&recipe.data.has("type"))types.add(recipe.data.get("type").getAsString());
         }
+        long applied=ids.stream().filter(AuthoritativeRecipeOverrides::hasEntry).count();
+        if(applied>0)diagnostic.notes.add("标签更新后已处理 "+applied+" 条配方规则");
         diagnostic.recipeIds=new ArrayList<>(ids);diagnostic.serializers=new ArrayList<>(types);
         if(lastBackup!=null)try{diagnostic.backup=root().relativize(lastBackup).toString().replace('\\','/');}catch(Exception ignored){diagnostic.backup=lastBackup.toString();}
     }

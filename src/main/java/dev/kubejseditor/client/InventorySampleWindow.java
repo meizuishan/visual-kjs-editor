@@ -34,7 +34,7 @@ public final class InventorySampleWindow {
         var sample=held.copy();boolean dragged=dragging;held=ItemStack.EMPTY;dragging=false;
         try{if(dragged){if(!bounds().contains((int)mx,(int)my))for(var target:targets.apply(sample))if(!target.fluid()&&target.area().contains((int)mx,(int)my)){target.accept().accept(sample.copy());break;}}
             else if(bounds().contains((int)mx,(int)my))picked.accept(sample.copy());
-        }catch(Exception error){status="无法放入："+error.getMessage();}return true;
+        }catch(Exception error){status="请检查材料、数量和概率是否有效";}return true;
     }
     public boolean scroll(double mx,double my){return open&&bounds().contains((int)mx,(int)my);}
     public void render(GuiGraphics g,int mx,int my){if(!open)return;var mc=Minecraft.getInstance();var font=mc.font;g.pose().pushPose();g.pose().translate(0,0,450);

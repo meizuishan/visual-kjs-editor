@@ -18,7 +18,7 @@ public final class CompatibilityScreenOpen {
         }
         if(draft==null){
             if(found==null)throw new IllegalArgumentException("未找到来源或已保存规则："+id);
-            if(found.data()==null){Minecraft.getInstance().setScreen(new TextScreen(parent,"配方来源",found.error()));return;}
+            if(found.data()==null){Minecraft.getInstance().setScreen(new TextScreen(parent,"配方来源","这条配方暂时只能查看，无法直接修改。"));return;}
             draft=new RecipeDraft(id,found.data());draft.operation="replace";draft.origin="existing";draft.source=found.data().deepCopy();draft.registryTarget=found.registryTarget();
         }
         Minecraft.getInstance().setScreen(new CompatibilityScreen(parent,draft));
